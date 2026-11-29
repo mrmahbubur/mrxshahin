@@ -18,6 +18,9 @@ const RESERVED_ROUTE_PREFIXES = [
   '/api',
   '/post',
   '/category',
+  '/privacy',
+  '/terms',
+  '/contact',
   '/thumbnails',
   '/health',
   '/robots.txt',
@@ -125,6 +128,31 @@ export function getAdminPassword(): string {
 
 export function getGithubToken(): string {
   return process.env.GITHUB_TOKEN?.trim() || '';
+}
+
+export function getAllowedOrigins(publicBaseUrl: string | null): string[] {
+  const origins = new Set<string>();
+  if (publicBaseUrl) {
+    try {
+      origins.add(new URL(publicBaseUrl).origin.toLowerCase());
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const raw = process.env.ALLOWED_ORIGINS || '';
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        origins.add(parsed.origin.toLowerCase());
+      }
+    } catch {
+      console.warn(`Ignoring invalid ALLOWED_ORIGINS entry: ${trimmed}`);
+    }
+  }
+  return Array.from(origins);
 }
 
 let warnedShortSecret = false;

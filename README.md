@@ -9,8 +9,9 @@ An automated full-stack editorial blog platform that continuously monitors linke
 - **Noise-Filtered Change Detection**: Normalizes timestamps, visitor counters, cookie banners, and whitespace before hashing and diffing so trivial updates never trigger duplicate posts.
 - **Gemini Authoring & 16:9 Thumbnails**: Generates grounded 800–1,500 word HTML articles (`gemini-4-hydrogen`), sanitizes all HTML before storage, and composites readable 16:9 PNG thumbnails (`/thumbnails/<slug>.png`) using Gemini image generation (`gemini-3.1-flash-lite-image`) with an automatic SVG-to-PNG fallback.
 - **Persistent Storage**: Uses PostgreSQL via `DATABASE_URL` in production (including binary thumbnail storage so images survive ephemeral container redeploys) and falls back automatically to SQLite (`./data/autoblog.db`) for local development.
-- **Public Blog & Real-Time Feeds**: Responsive light/dark editorial frontend showing only published blog posts with live Server-Sent Events (`/api/posts/stream`) so newly generated posts appear on the site automatically in real time without page reloads, GitHub commits, or Render redeploys. Includes category filtering, search, pagination, table of contents, related posts, Open Graph tags, `/rss.xml`, `/sitemap.xml`, `robots.txt`, and `/health`.
+- **Public Blog & Real-Time Feeds**: Responsive light/dark editorial frontend showing only published blog posts with live Server-Sent Events (`/api/posts/stream`) so newly generated posts appear on the site automatically in real time without page reloads, GitHub commits, or Render redeploys. Includes category filtering, search, pagination, table of contents, related posts, Open Graph tags, `/privacy`, `/terms`, `/contact`, `/rss.xml`, `/sitemap.xml`, `robots.txt`, and `/health`.
 - **Hidden Rate-Limited Admin Console (`ADMIN_PATH`, default `/admin-mrs`)**: Password-protected dashboard (`noindex`) to add/pause/remove sites, run manual checks, toggle Draft vs. Auto-Publish mode, edit or regenerate posts/thumbnails, and inspect the Activity Log.
+- **Security Hardening**: `helmet` security headers (CSP, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, production HSTS), production HTTPS redirects, origin-verified CORS, `express-rate-limit` on public, contact, and admin routes, `zod` server-side request validation, SSRF-protected outbound fetches, HTML sanitization (`sanitize-html`), and parameterized SQL queries.
 
 ## Local Setup
 
@@ -52,11 +53,13 @@ An automated full-stack editorial blog platform that continuously monitors linke
 | `GEMINI_API_KEY` | Yes | — | Server-side Gemini API key for post and thumbnail generation. |
 | `DATABASE_URL` | Production | SQLite fallback | PostgreSQL connection string (persists sites, snapshots, posts, logs, and PNG thumbnails across redeploys). |
 | `ADMIN_PASSWORD` | Recommended | First-run setup | Password for the hidden admin console. If omitted on first launch, the admin route shows a one-time setup form. |
-| `ADMIN_PATH` | No | `/admin-mrs` | Hidden URL path for the admin console (disallowed in `robots.txt` and tagged `noindex`). |
+| `ADMIN_PATH` | No | `/admin-mrs` | Hidden URL path for the admin console (tagged `noindex` and omitted from `robots.txt`). |
+| `SESSION_SECRET` | Recommended | Ephemeral key | HMAC secret (`>=16` chars) used to sign admin session tokens across restarts. |
 | `GITHUB_TOKEN` | No | — | Optional GitHub token for higher API rate limits when monitoring GitHub repositories. |
 | `CHECK_INTERVAL_MINUTES` | No | `1` | Monitoring interval in minutes for automatic real-time change detection. |
 | `CHECK_INTERVAL_SECONDS` | No | — | Optional sub-minute polling interval in seconds (min `15`; overrides `CHECK_INTERVAL_MINUTES` when set). |
 | `SITE_URL` | Production | Request origin | Canonical public URL (e.g. `https://blog.example.com`) used in `/rss.xml`, `/sitemap.xml`, and Open Graph meta tags. |
+| `ALLOWED_ORIGINS` | No | Same-origin | Optional comma-separated list of additional trusted origins allowed by API CORS checks. |
 | `PORT` | No | `3000` | HTTP port bound by the Express server (`process.env.PORT`). |
 
 ## Deploying on Render
@@ -84,6 +87,7 @@ An automated full-stack editorial blog platform that continuously monitors linke
    - `DATABASE_URL=<render-postgres-internal-url>`
    - `ADMIN_PASSWORD=<strong-admin-password>`
    - `ADMIN_PATH=/admin-mrs` (or your preferred secret path)
+   - `SESSION_SECRET=<random-secret-at-least-16-chars>`
    - `SITE_URL=https://<your-service>.onrender.com`
    - `CHECK_INTERVAL_MINUTES=1`
    - `GITHUB_TOKEN=<optional-github-pat>`
@@ -100,7 +104,7 @@ M R S Auto Blog supports both GitHub Pages deployment modes out of the box:
 1. In your GitHub repository, open **Settings → Pages**.
 2. Under **Build and deployment → Source**, select **GitHub Actions**.
 3. Optionally add `GEMINI_API_KEY` (and `GITHUB_TOKEN`) under **Settings → Secrets and variables → Actions**.
-4. Push to `main` (or run **Actions → Deploy to GitHub Pages → Run workflow**). The workflow configures `VITE_BASE_PATH`, exports live dispatches, 16:9 PNG thumbnails, affiliate ads, `rss.xml`, `sitemap.xml`, `404.html`, and `.nojekyll` into `dist/`.
+4. Push to `main` (or run **Actions → Deploy to GitHub Pages → Run workflow**). The workflow configures `VITE_BASE_PATH`, exports live dispatches, 16:9 PNG thumbnails, affiliate ads, `rss.xml`, `sitemap.xml`, `robots.txt`, `404.html`, and `.nojekyll` into `dist/`.
 
 ### Option B: Deploy from a Branch (`main` → `/docs` or `/ (root)`)
 A pre-built static bundle with relative asset paths and hash routing is included in `docs/` (generated via `npm run build:gh-pages`).

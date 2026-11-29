@@ -1,0 +1,465 @@
+import { ArrowLeft, CheckCircle2, ExternalLink, FileText, Mail, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { isStaticMode, toRouteHref, withBase } from '../lib/paths';
+
+export type LegalPageKind = 'privacy' | 'terms' | 'contact';
+
+interface LegalPageProps {
+  kind: LegalPageKind;
+  onNavigate: (path: string) => void;
+}
+
+const PAGE_TITLES: Record<LegalPageKind, string> = {
+  privacy: 'Privacy Policy – M R S Auto Blog',
+  terms: 'Terms of Service – M R S Auto Blog',
+  contact: 'Contact – M R S Auto Blog',
+};
+
+export function LegalPages({ kind, onNavigate }: LegalPageProps) {
+  useEffect(() => {
+    const previousTitle = document.title;
+    document.title = PAGE_TITLES[kind];
+    return () => {
+      document.title = previousTitle;
+    };
+  }, [kind]);
+
+  return (
+    <main className="mx-auto max-w-4xl px-4 sm:px-6 py-10 sm:py-14">
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
+        <a
+          href={toRouteHref('/')}
+          onClick={(e) => {
+            e.preventDefault();
+            onNavigate('/');
+          }}
+          className="inline-flex items-center gap-2 text-sm font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Latest Dispatches
+        </a>
+
+        <nav aria-label="Legal and contact pages" className="flex flex-wrap items-center gap-4 text-xs font-medium">
+          <a
+            href={toRouteHref('/privacy')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/privacy');
+            }}
+            aria-current={kind === 'privacy' ? 'page' : undefined}
+            className={`transition-colors ${
+              kind === 'privacy'
+                ? 'text-zinc-950 dark:text-white underline underline-offset-4 decoration-blue-600'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+            }`}
+          >
+            Privacy Policy
+          </a>
+          <a
+            href={toRouteHref('/terms')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/terms');
+            }}
+            aria-current={kind === 'terms' ? 'page' : undefined}
+            className={`transition-colors ${
+              kind === 'terms'
+                ? 'text-zinc-950 dark:text-white underline underline-offset-4 decoration-blue-600'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+            }`}
+          >
+            Terms of Service
+          </a>
+          <a
+            href={toRouteHref('/contact')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/contact');
+            }}
+            aria-current={kind === 'contact' ? 'page' : undefined}
+            className={`transition-colors ${
+              kind === 'contact'
+                ? 'text-zinc-950 dark:text-white underline underline-offset-4 decoration-blue-600'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+            }`}
+          >
+            Contact
+          </a>
+        </nav>
+      </div>
+
+      {kind === 'privacy' && <PrivacyPolicyContent onNavigate={onNavigate} />}
+      {kind === 'terms' && <TermsOfServiceContent onNavigate={onNavigate} />}
+      {kind === 'contact' && <ContactPageContent />}
+    </main>
+  );
+}
+
+function PrivacyPolicyContent({ onNavigate }: { onNavigate: (path: string) => void }) {
+  return (
+    <article className="space-y-8 text-zinc-700 dark:text-zinc-300 leading-relaxed">
+      <header className="space-y-3">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+          <ShieldCheck className="h-4 w-4" />
+          Privacy &amp; Data Handling
+        </div>
+        <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
+          Privacy Policy
+        </h1>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          Last updated: November 29, 2026
+        </p>
+      </header>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          1. Overview &amp; Data Minimization
+        </h2>
+        <p>
+          M R S Auto Blog is a public editorial publication that documents software releases, web platform updates, and technical guides. We collect only the minimum information required to serve pages reliably, protect the service from abuse, and respond to voluntary inquiries.
+        </p>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          2. Information We Process
+        </h2>
+        <ul className="list-disc pl-6 space-y-2">
+          <li>
+            <strong>Server &amp; Security Telemetry:</strong> Standard HTTP request metadata (such as IP address for short-lived rate limiting and transport security) is processed transiently in server memory to mitigate automated abuse and maintain availability.
+          </li>
+          <li>
+            <strong>Voluntary Contact Submissions:</strong> When you submit a message through our{' '}
+            <a
+              href={toRouteHref('/contact')}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('/contact');
+              }}
+              className="text-blue-700 dark:text-blue-400 underline underline-offset-2"
+            >
+              Contact page
+            </a>
+            , your name, subject, and message metadata are recorded so our editorial team can review and address your inquiry. Do not include sensitive personal, financial, or account credentials in contact messages.
+          </li>
+          <li>
+            <strong>No Reader Tracking Cookies or Payments:</strong> M R S Auto Blog does not require reader accounts, does not set behavioral advertising cookies, and never collects or stores payment card numbers.
+          </li>
+        </ul>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          3. Affiliate &amp; Outbound Links
+        </h2>
+        <p>
+          Dispatches and clearly labeled partner placements link to external websites and partner platforms. Clicking an outbound link leaves M R S Auto Blog, and any interactions on third-party sites are governed by their respective privacy policies. Aggregate, non-identifying impression and click counters may be recorded for active partner placements.
+        </p>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          4. Security Safeguards &amp; Contact
+        </h2>
+        <p>
+          All traffic in production is served over HTTPS with strict transport and content security headers, server-side input validation, and parameterized database queries. If you have questions about data handling or would like an inquiry removed, please reach out via our{' '}
+          <a
+            href={toRouteHref('/contact')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/contact');
+            }}
+            className="text-blue-700 dark:text-blue-400 underline underline-offset-2"
+          >
+            Contact page
+          </a>
+          .
+        </p>
+      </section>
+    </article>
+  );
+}
+
+function TermsOfServiceContent({ onNavigate }: { onNavigate: (path: string) => void }) {
+  return (
+    <article className="space-y-8 text-zinc-700 dark:text-zinc-300 leading-relaxed">
+      <header className="space-y-3">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+          <FileText className="h-4 w-4" />
+          Publication Guidelines
+        </div>
+        <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
+          Terms of Service
+        </h1>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          Last updated: November 29, 2026
+        </p>
+      </header>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          1. Editorial Purpose &amp; Attribution
+        </h2>
+        <p>
+          M R S Auto Blog publishes informational dispatches derived from publicly accessible websites, feeds, and release notes. Each dispatch cites the originating live source. Trademarks, product names, and external websites remain the property of their respective owners.
+        </p>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          2. Affiliate &amp; Partner Disclosures
+        </h2>
+        <p>
+          Certain placements on M R S Auto Blog are marked as partner offers or sponsored links. Clicking these links may support the publication through affiliate commissions at no additional cost to readers. Editorial coverage remains grounded in observable product capabilities and verified updates.
+        </p>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          3. Acceptable Use
+        </h2>
+        <p>
+          You agree not to attempt unauthorized access to administrative endpoints, bypass rate limits, inject malicious payloads, or scrape API endpoints in a manner that degrades service availability for other readers. Standard syndication access is provided via our public RSS feed and XML sitemap.
+        </p>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          4. Accuracy &amp; Corrections
+        </h2>
+        <p>
+          Content is provided on an &ldquo;as-is&rdquo; basis for informational purposes. Although dispatches are verified against live source snapshots at publication time, external websites change frequently. To request a factual correction or source update, please send a note through our{' '}
+          <a
+            href={toRouteHref('/contact')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/contact');
+            }}
+            className="text-blue-700 dark:text-blue-400 underline underline-offset-2"
+          >
+            Contact page
+          </a>
+          .
+        </p>
+      </section>
+    </article>
+  );
+}
+
+function ContactPageContent() {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [subject, setSubject] = useState('');
+  const [message, setMessage] = useState('');
+  const [website, setWebsite] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const staticOnly = isStaticMode();
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSubmitted(false);
+
+    if (staticOnly) {
+      setError('Static archive previews do not process form submissions directly. Please reach out via mrxshahin.ai.studio.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(withBase('/api/contact'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email, subject, message, website }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.toLowerCase().includes('application/json')) {
+        throw new Error('Contact form endpoint is unavailable on this static host. Please visit mrxshahin.ai.studio.');
+      }
+      const data = (await res.json()) as { received?: boolean; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not send message. Please check your input.');
+      }
+      setSubmitted(true);
+      setName('');
+      setEmail('');
+      setSubject('');
+      setMessage('');
+      setWebsite('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to submit message.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      <header className="space-y-3">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+          <Mail className="h-4 w-4" />
+          Editorial &amp; Technical Desk
+        </div>
+        <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
+          Contact Us
+        </h1>
+        <p className="text-base text-zinc-600 dark:text-zinc-400 max-w-2xl leading-relaxed">
+          Have a factual correction, site submission, syndication question, or partnership inquiry? Send a message below or connect through the main portfolio hub.
+        </p>
+      </header>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+        <div className="md:col-span-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-6 sm:p-8 shadow-sm">
+          {submitted && (
+            <div
+              role="status"
+              className="mb-6 flex items-start gap-3 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 p-4 text-sm text-emerald-900 dark:text-emerald-200"
+            >
+              <CheckCircle2 className="h-5 w-5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              <div>
+                <p className="font-semibold">Inquiry received</p>
+                <p className="text-emerald-800 dark:text-emerald-300 mt-0.5">
+                  Thank you for writing to M R S Auto Blog. Our editorial team reviews incoming notes regularly.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="mb-6 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-4 text-sm text-red-800 dark:text-red-200"
+            >
+              {error}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="contact-name" className="block text-xs font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-400 mb-1.5">
+                  Your Name
+                </label>
+                <input
+                  id="contact-name"
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Alex Rivera"
+                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3.5 py-2.5 text-sm text-zinc-900 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="contact-email" className="block text-xs font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-400 mb-1.5">
+                  Reply Email
+                </label>
+                <input
+                  id="contact-email"
+                  type="email"
+                  required
+                  maxLength={160}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3.5 py-2.5 text-sm text-zinc-900 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="contact-subject" className="block text-xs font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-400 mb-1.5">
+                Subject
+              </label>
+              <input
+                id="contact-subject"
+                type="text"
+                required
+                minLength={3}
+                maxLength={140}
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="Editorial correction, site submission, or partnership inquiry"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3.5 py-2.5 text-sm text-zinc-900 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+
+            <div className="hidden" aria-hidden="true">
+              <label htmlFor="contact-website">Website</label>
+              <input
+                id="contact-website"
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                value={website}
+                onChange={(e) => setWebsite(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="contact-message" className="block text-xs font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-400 mb-1.5">
+                Message
+              </label>
+              <textarea
+                id="contact-message"
+                required
+                minLength={10}
+                maxLength={2000}
+                rows={5}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder="Share details, source URLs, or context for your inquiry..."
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3.5 py-2.5 text-sm text-zinc-900 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
+              />
+              <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                10–2,000 characters. Validated and rate-limited on the server.
+              </p>
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center justify-center rounded-lg bg-zinc-900 dark:bg-zinc-100 px-5 py-2.5 text-sm font-semibold text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-white disabled:opacity-60 transition-colors min-h-[42px]"
+            >
+              {submitting ? 'Sending...' : 'Send Message'}
+            </button>
+          </form>
+        </div>
+
+        <aside className="space-y-4">
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-6 space-y-3">
+            <h2 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+              Publisher Hub
+            </h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+              M R S Auto Blog monitors and documents launches connected to the M R S project hub.
+            </p>
+            <a
+              href="https://mrxshahin.ai.studio"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-700 dark:text-blue-400 hover:underline"
+            >
+              mrxshahin.ai.studio
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-6 space-y-2 text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+            <h2 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+              Source Corrections
+            </h2>
+            <p>
+              To request an update or removal of a monitored domain summary, include the exact article URL and target domain in your message.
+            </p>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
 import {
   getAiControlStatus,
   getRecommendedIntervalMinutes,
@@ -47,6 +48,7 @@ import {
 } from './server/db.ts';
 import {
   getAdminPassword,
+  getAllowedOrigins,
   resolveRuntimeEnvironment,
 } from './server/env.ts';
 import {
@@ -59,22 +61,36 @@ import { checkSingleSite, isCheckRunning, syncHubSitesOnly } from './server/moni
 import {
   escapeXml,
   hashPassword,
-  normalizeExternalUrl,
-  sanitizePostHtml,
   signSessionToken,
-  slugify,
-  validateExternalUrl,
   validateSlug,
   verifyEnvPassword,
   verifyPasswordHash,
   verifySessionToken,
 } from './server/security.ts';
+import { estimateReadingTime } from './server/textUtils.ts';
 import { buildFallbackThumbnailPng, getThumbnailCachePath, saveThumbnailToDiskCache } from './server/thumbnails.ts';
+import {
+  authBootstrapSchema,
+  authLoginSchema,
+  booleanFlagSchema,
+  checkSiteBodySchema,
+  contactSubmissionSchema,
+  createAdSchema,
+  createSiteSchema,
+  formatZodError,
+  isRequestSameOrigin,
+  parsePositiveIntId,
+  postsQuerySchema,
+  updateAdSchema,
+  updatePostSchema,
+  updateSiteSchema,
+} from './server/validation.ts';
 
 const RUNTIME = resolveRuntimeEnvironment();
 const PORT = RUNTIME.port;
 const IS_PROD = RUNTIME.isProd;
 const ADMIN_PATH = RUNTIME.adminPath;
+const ALLOWED_ORIGINS = getAllowedOrigins(RUNTIME.publicBaseUrl);
 
 function isAdminHtmlRequest(reqPath: string): boolean {
   const cleanPath = reqPath.split('?')[0].replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
@@ -216,7 +232,78 @@ async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Enforce HTTPS redirect in production behind reverse proxies (excluding local checks & /health)
+  if (IS_PROD) {
+    app.use((req, res, next) => {
+      if (req.path === '/health') {
+        next();
+        return;
+      }
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+      const isLocalHost = host.startsWith('localhost') || host.startsWith('127.0.0.1');
+      if (forwardedProto === 'http' && host && !isLocalHost) {
+        res.redirect(301, `https://${host}${req.originalUrl}`);
+        return;
+      }
+      next();
+    });
+  }
+
+  // HTTP Security Headers via Helmet (iframe-safe for Google AI Studio preview & Google Fonts)
+  app.use(
+    helmet({
+      xFrameOptions: false,
+      crossOriginEmbedderPolicy: false,
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+      strictTransportSecurity: IS_PROD
+        ? { maxAge: 31536000, includeSubDomains: true }
+        : false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          connectSrc: IS_PROD
+            ? ["'self'", 'https://fonts.googleapis.com', 'https://fonts.gstatic.com']
+            : ["'self'", 'ws:', 'wss:', 'https://fonts.googleapis.com', 'https://fonts.gstatic.com'],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'"],
+          frameAncestors: [
+            "'self'",
+            'https://aistudio.google.com',
+            'https://*.google.com',
+            'https://*.googleusercontent.com',
+          ],
+          upgradeInsecureRequests: null,
+        },
+      },
+    })
+  );
+
   app.use(express.json({ limit: '1mb' }));
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err instanceof SyntaxError && 'body' in err) {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      next(err);
+    }
+  );
 
   const activeSseClients = new Set<express.Response>();
 
@@ -233,13 +320,13 @@ async function startServer(): Promise<void> {
     res.json({ status: 'ok' });
   });
 
-  // Robots.txt disallowing hidden admin route and admin APIs
+  // Robots.txt for public SEO without disclosing hidden admin route paths
   app.get('/robots.txt', (req, res) => {
     const baseUrl = resolveBaseUrl(req);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     setStrictNoCacheHeaders(res);
     res.send(
-      `User-agent: *\nDisallow: ${ADMIN_PATH}\nDisallow: /api/admin\nSitemap: ${baseUrl}/sitemap.xml\n`
+      `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${baseUrl}/sitemap.xml\n`
     );
   });
 
@@ -339,8 +426,17 @@ ${itemsXml}
     try {
       const baseUrl = resolveBaseUrl(req);
       const posts = await listAllPublishedPostsForFeed(500);
+      const staticRoutes = [
+        { path: '/', changefreq: 'hourly', priority: '1.0' },
+        { path: '/privacy', changefreq: 'monthly', priority: '0.4' },
+        { path: '/terms', changefreq: 'monthly', priority: '0.4' },
+        { path: '/contact', changefreq: 'monthly', priority: '0.5' },
+      ];
       const urlsXml = [
-        `  <url>\n    <loc>${escapeXml(baseUrl)}/</loc>\n    <changefreq>hourly</changefreq>\n    <priority>1.0</priority>\n  </url>`,
+        ...staticRoutes.map(
+          (r) =>
+            `  <url>\n    <loc>${escapeXml(`${baseUrl}${r.path}`)}</loc>\n    <changefreq>${r.changefreq}</changefreq>\n    <priority>${r.priority}</priority>\n  </url>`
+        ),
         ...posts.map(
           (p) =>
             `  <url>\n    <loc>${escapeXml(`${baseUrl}/post/${p.slug}`)}</loc>\n    <lastmod>${new Date(p.updatedAt).toISOString()}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`
@@ -355,28 +451,69 @@ ${urlsXml}
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       setStrictNoCacheHeaders(res);
       res.send(xml);
-    } catch {
+    } catch (err) {
+      console.error('Sitemap generation error:', err);
       res.status(500).send('Error generating sitemap');
     }
   });
 
-  // Enforce strict no-store caching across all dynamic public and admin API endpoints
-  app.use('/api', (_req, res, next) => {
+  const publicApiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 180,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.path === '/posts/stream' || req.path.startsWith('/admin'),
+    message: { error: 'Too many requests, please slow down.' },
+  });
+
+  const contactLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many contact submissions. Please wait 15 minutes before trying again.' },
+  });
+
+  // Origin-restricted CORS, strict no-store caching, and rate limiting across API routes
+  app.use('/api', (req, res, next) => {
+    const originHeader = req.get('origin');
+    if (originHeader) {
+      if (!isRequestSameOrigin(req, originHeader, ALLOWED_ORIGINS)) {
+        res.status(403).json({ error: 'Origin not allowed.' });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
     setStrictNoCacheHeaders(res);
     next();
-  });
+  }, publicApiLimiter);
 
   // ---------------- Public Blog API ----------------
 
   app.get('/api/posts', async (req, res) => {
+    const parsedQuery = postsQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      res.status(400).json({ error: formatZodError(parsedQuery.error) });
+      return;
+    }
+
     try {
-      const category = typeof req.query.category === 'string' ? req.query.category : undefined;
-      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-      const page = Number(req.query.page || 1);
-      const limit = Number(req.query.limit || 9);
+      const { category, search, page, limit } = parsedQuery.data;
 
       const [feed, categories] = await Promise.all([
-        listPublishedPosts({ category, search, page, limit }),
+        listPublishedPosts({
+          category: category || undefined,
+          search: search || undefined,
+          page,
+          limit,
+        }),
         getCategoriesWithCounts(),
       ]);
 
@@ -403,7 +540,8 @@ ${urlsXml}
         totalPages: feed.totalPages,
         categories,
       });
-    } catch {
+    } catch (err) {
+      console.error('Public posts list error:', err);
       res.status(500).json({ error: 'Failed to load posts' });
     }
   });
@@ -522,8 +660,8 @@ ${urlsXml}
   });
 
   app.post('/api/ads/:id/impression', adMetricsLimiter, async (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
       res.status(400).json({ error: 'Invalid ad ID' });
       return;
     }
@@ -534,14 +672,15 @@ ${urlsXml}
         return;
       }
       res.json({ recorded: true });
-    } catch {
+    } catch (err) {
+      console.error('Ad impression error:', err);
       res.status(500).json({ error: 'Failed to record impression' });
     }
   });
 
   app.post('/api/ads/:id/click', adMetricsLimiter, async (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
       res.status(400).json({ error: 'Invalid ad ID' });
       return;
     }
@@ -552,8 +691,39 @@ ${urlsXml}
         return;
       }
       res.json({ recorded: true });
-    } catch {
+    } catch (err) {
+      console.error('Ad click error:', err);
       res.status(500).json({ error: 'Failed to record click' });
+    }
+  });
+
+  // ---------------- Public Editorial Contact API ----------------
+
+  app.post('/api/contact', contactLimiter, async (req, res) => {
+    const parsed = contactSubmissionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+
+    // Honeypot field for automated spam bots
+    if (parsed.data.website && parsed.data.website.trim().length > 0) {
+      res.status(200).json({ received: true });
+      return;
+    }
+
+    try {
+      const safeName = parsed.data.name.replace(/[\r\n]+/g, ' ');
+      const safeSubject = parsed.data.subject.replace(/[\r\n]+/g, ' ');
+      await addLog({
+        level: 'info',
+        action: 'contact_inquiry',
+        message: `Editorial inquiry from ${safeName}: "${safeSubject}" (${parsed.data.message.length} chars)`,
+      });
+      res.status(201).json({ received: true });
+    } catch (err) {
+      console.error('Contact submission error:', err);
+      res.status(500).json({ error: 'Failed to submit inquiry. Please try again later.' });
     }
   });
 
@@ -608,13 +778,13 @@ ${urlsXml}
         return;
       }
 
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      if (password.length < 8) {
-        res.status(400).json({ error: 'Password must be at least 8 characters.' });
+      const parsed = authBootstrapSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: formatZodError(parsed.error) });
         return;
       }
 
-      const hashed = hashPassword(password);
+      const hashed = hashPassword(parsed.data.password);
       const claimed = await claimAdminPasswordHashAtomic(hashed);
       if (!claimed) {
         res.status(403).json({ error: 'Admin password was already claimed.' });
@@ -630,18 +800,20 @@ ${urlsXml}
       const session = signSessionToken();
       res.json(session);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Bootstrap failed' });
+      console.error('Admin bootstrap error:', err);
+      res.status(500).json({ error: 'Bootstrap setup failed.' });
     }
   });
 
   app.post('/api/admin/auth/login', adminAuthLimiter, async (req, res) => {
     try {
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      if (!password) {
-        res.status(400).json({ error: 'Password is required.' });
+      const parsed = authLoginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: formatZodError(parsed.error) });
         return;
       }
 
+      const password = parsed.data.password;
       const envPass = getAdminPassword();
       let valid = false;
 
@@ -657,14 +829,26 @@ ${urlsXml}
       }
 
       if (!valid) {
+        await addLog({
+          level: 'warn',
+          action: 'admin_login_failed',
+          message: 'Failed admin authentication attempt',
+        });
         res.status(401).json({ error: 'Invalid admin password.' });
         return;
       }
 
+      await addLog({
+        level: 'info',
+        action: 'admin_login',
+        message: 'Admin session authenticated',
+      });
+
       const session = signSessionToken();
       res.json(session);
-    } catch {
-      res.status(500).json({ error: 'Authentication failed' });
+    } catch (err) {
+      console.error('Admin login error:', err);
+      res.status(500).json({ error: 'Authentication failed.' });
     }
   });
 
@@ -697,7 +881,8 @@ ${urlsXml}
         aiControl,
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load dashboard' });
+      console.error('Admin dashboard error:', err);
+      res.status(500).json({ error: 'Failed to load dashboard.' });
     }
   });
 
@@ -706,7 +891,8 @@ ${urlsXml}
       const result = await runAutonomousCycle('manual');
       res.json(result);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Monitoring check failed' });
+      console.error('Manual monitoring check error:', err);
+      res.status(500).json({ error: 'Monitoring check failed.' });
     }
   });
 
@@ -715,17 +901,23 @@ ${urlsXml}
       const aiControl = await runAiMaintenanceAndControl('manual');
       res.json({ aiControl });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'AI maintenance failed' });
+      console.error('AI maintenance error:', err);
+      res.status(500).json({ error: 'AI maintenance failed.' });
     }
   });
 
   app.post('/api/admin/ai/autopilot', requireAdmin, async (req, res) => {
+    const parsed = booleanFlagSchema('enabled').safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
     try {
-      const enabled = Boolean(req.body?.enabled);
-      const aiControl = await setAiAutopilotEnabled(enabled);
+      const aiControl = await setAiAutopilotEnabled(Boolean(parsed.data.enabled));
       res.json({ aiControl });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update AI autopilot' });
+      console.error('AI autopilot toggle error:', err);
+      res.status(500).json({ error: 'Failed to update AI autopilot.' });
     }
   });
 
@@ -734,13 +926,19 @@ ${urlsXml}
       const result = await syncHubSitesOnly();
       res.json(result);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Hub sync failed' });
+      console.error('Hub sync error:', err);
+      res.status(500).json({ error: 'Hub sync failed.' });
     }
   });
 
   app.post('/api/admin/settings/draft-mode', requireAdmin, async (req, res) => {
+    const parsed = booleanFlagSchema('draftMode').safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
     try {
-      const draftMode = Boolean(req.body?.draftMode);
+      const draftMode = Boolean(parsed.data.draftMode);
       await setSetting('draft_mode', draftMode ? 'true' : 'false');
       await addLog({
         level: 'info',
@@ -748,34 +946,26 @@ ${urlsXml}
         message: `Publishing mode set to ${draftMode ? 'Draft mode (review first)' : 'Auto-publish'}`,
       });
       res.json({ draftMode });
-    } catch {
-      res.status(500).json({ error: 'Failed to update draft mode' });
+    } catch (err) {
+      console.error('Draft mode setting error:', err);
+      res.status(500).json({ error: 'Failed to update draft mode.' });
     }
   });
 
   app.post('/api/admin/sites', requireAdmin, async (req, res) => {
+    const parsed = createSiteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+
     try {
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-      const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
-      const rawRss = typeof req.body?.rssUrl === 'string' ? req.body.rssUrl.trim() : '';
-      const rawSitemap = typeof req.body?.sitemapUrl === 'string' ? req.body.sitemapUrl.trim() : '';
-      const githubRepo = typeof req.body?.githubRepo === 'string' ? req.body.githubRepo.trim() : '';
-
-      if (!name || !rawUrl) {
-        res.status(400).json({ error: 'Site name and URL are required.' });
-        return;
-      }
-
-      const validUrl = normalizeExternalUrl(rawUrl);
-      const validRss = rawRss ? normalizeExternalUrl(rawRss) : null;
-      const validSitemap = rawSitemap ? normalizeExternalUrl(rawSitemap) : null;
-
       const site = await createManualSite({
-        name,
-        url: validUrl,
-        rssUrl: validRss,
-        sitemapUrl: validSitemap,
-        githubRepo: githubRepo || null,
+        name: parsed.data.name,
+        url: parsed.data.url,
+        rssUrl: parsed.data.rssUrl ?? null,
+        sitemapUrl: parsed.data.sitemapUrl ?? null,
+        githubRepo: parsed.data.githubRepo ?? null,
       });
 
       await addLog({
@@ -788,33 +978,32 @@ ${urlsXml}
 
       res.status(201).json({ site });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add site' });
+      console.error('Create site error:', err);
+      res.status(400).json({ error: 'Failed to add site. Ensure URL is unique and valid.' });
     }
   });
 
   app.patch('/api/admin/sites/:id', requireAdmin, async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isFinite(id)) {
-        res.status(400).json({ error: 'Invalid site ID' });
-        return;
-      }
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid site ID' });
+      return;
+    }
 
+    const parsed = updateSiteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+
+    try {
       const patch: Record<string, unknown> = {};
-      if (typeof req.body?.name === 'string') patch.name = req.body.name.trim();
-      if (typeof req.body?.url === 'string') patch.url = normalizeExternalUrl(req.body.url);
-      if (req.body?.rssUrl !== undefined) {
-        patch.rssUrl = req.body.rssUrl ? normalizeExternalUrl(String(req.body.rssUrl)) : null;
-      }
-      if (req.body?.sitemapUrl !== undefined) {
-        patch.sitemapUrl = req.body.sitemapUrl ? normalizeExternalUrl(String(req.body.sitemapUrl)) : null;
-      }
-      if (req.body?.githubRepo !== undefined) {
-        patch.githubRepo = req.body.githubRepo ? String(req.body.githubRepo).trim() : null;
-      }
-      if (typeof req.body?.active === 'boolean') {
-        patch.active = req.body.active;
-      }
+      if (parsed.data.name !== undefined) patch.name = parsed.data.name;
+      if (parsed.data.url !== undefined) patch.url = parsed.data.url;
+      if (parsed.data.rssUrl !== undefined) patch.rssUrl = parsed.data.rssUrl;
+      if (parsed.data.sitemapUrl !== undefined) patch.sitemapUrl = parsed.data.sitemapUrl;
+      if (parsed.data.githubRepo !== undefined) patch.githubRepo = parsed.data.githubRepo;
+      if (parsed.data.active !== undefined) patch.active = parsed.data.active;
 
       const site = await updateSite(id, patch);
       if (!site) {
@@ -823,38 +1012,67 @@ ${urlsXml}
       }
       res.json({ site });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update site' });
+      console.error('Update site error:', err);
+      res.status(400).json({ error: 'Failed to update site.' });
     }
   });
 
   app.post('/api/admin/sites/:id/check', requireAdmin, async (req, res) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid site ID' });
+      return;
+    }
+
+    const parsed = checkSiteBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+
     try {
-      const id = Number(req.params.id);
-      const forcePost = Boolean(req.body?.forcePost);
-      const result = await checkSingleSite(id, { forcePost });
+      const result = await checkSingleSite(id, { forcePost: parsed.data.forcePost });
       res.json(result);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Site check failed' });
+      console.error('Single site check error:', err);
+      res.status(500).json({ error: 'Site check failed.' });
     }
   });
 
   app.delete('/api/admin/sites/:id', requireAdmin, async (req, res) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid site ID' });
+      return;
+    }
+
     try {
-      const id = Number(req.params.id);
       const ok = await deleteSite(id);
       if (!ok) {
         res.status(404).json({ error: 'Site not found' });
         return;
       }
       res.json({ deleted: true });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete site' });
+    } catch (err) {
+      console.error('Delete site error:', err);
+      res.status(500).json({ error: 'Failed to delete site.' });
     }
   });
 
   app.patch('/api/admin/posts/:id', requireAdmin, async (req, res) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid post ID' });
+      return;
+    }
+
+    const parsed = updatePostSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+
     try {
-      const id = Number(req.params.id);
       const existing = await getPostById(id);
       if (!existing) {
         res.status(404).json({ error: 'Post not found' });
@@ -862,21 +1080,16 @@ ${urlsXml}
       }
 
       const patch: Parameters<typeof updatePost>[1] = {};
-      if (typeof req.body?.title === 'string' && req.body.title.trim()) patch.title = req.body.title.trim();
-      if (typeof req.body?.slug === 'string' && req.body.slug.trim()) patch.slug = validateSlug(slugify(req.body.slug));
-      if (typeof req.body?.metaDescription === 'string') patch.metaDescription = req.body.metaDescription.trim();
-      if (typeof req.body?.summary === 'string') patch.summary = req.body.summary.trim();
-      if (typeof req.body?.category === 'string' && req.body.category.trim()) patch.category = req.body.category.trim();
-      if (Array.isArray(req.body?.tags)) {
-        patch.tags = req.body.tags.map((t: unknown) => String(t).trim().toLowerCase()).filter(Boolean);
-      }
-      if (req.body?.status === 'published' || req.body?.status === 'draft') {
-        patch.status = req.body.status;
-      }
-      if (typeof req.body?.contentHtml === 'string') {
-        patch.contentHtml = sanitizePostHtml(req.body.contentHtml);
-        const words = patch.contentHtml.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length;
-        patch.readingTimeMinutes = Math.max(1, Math.ceil(words / 220));
+      if (parsed.data.title !== undefined) patch.title = parsed.data.title;
+      if (parsed.data.slug !== undefined) patch.slug = parsed.data.slug;
+      if (parsed.data.metaDescription !== undefined) patch.metaDescription = parsed.data.metaDescription;
+      if (parsed.data.summary !== undefined) patch.summary = parsed.data.summary;
+      if (parsed.data.category !== undefined) patch.category = parsed.data.category;
+      if (parsed.data.tags !== undefined) patch.tags = parsed.data.tags;
+      if (parsed.data.status !== undefined) patch.status = parsed.data.status;
+      if (parsed.data.contentHtml !== undefined) {
+        patch.contentHtml = parsed.data.contentHtml;
+        patch.readingTimeMinutes = estimateReadingTime(parsed.data.contentHtml);
       }
 
       const updated = await updatePost(id, patch);
@@ -885,33 +1098,51 @@ ${urlsXml}
       }
       res.json({ post: updated });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update post' });
+      console.error('Update post error:', err);
+      res.status(400).json({ error: 'Failed to update post.' });
     }
   });
 
   app.post('/api/admin/posts/:id/regenerate', requireAdmin, async (req, res) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid post ID' });
+      return;
+    }
+
     try {
-      const id = Number(req.params.id);
       const post = await regeneratePostContent(id);
       res.json({ post });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Post regeneration failed' });
+      console.error('Post regeneration error:', err);
+      res.status(500).json({ error: 'Post regeneration failed.' });
     }
   });
 
   app.post('/api/admin/posts/:id/regenerate-thumbnail', requireAdmin, async (req, res) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid post ID' });
+      return;
+    }
+
     try {
-      const id = Number(req.params.id);
       const post = await regeneratePostThumbnailOnly(id);
       res.json({ post });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Thumbnail regeneration failed' });
+      console.error('Thumbnail regeneration error:', err);
+      res.status(500).json({ error: 'Thumbnail regeneration failed.' });
     }
   });
 
   app.delete('/api/admin/posts/:id', requireAdmin, async (req, res) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid post ID' });
+      return;
+    }
+
     try {
-      const id = Number(req.params.id);
       const existing = await getPostById(id);
       const ok = await deletePost(id);
       if (!ok) {
@@ -920,39 +1151,32 @@ ${urlsXml}
       }
       emitPublicPostDeleted(id, existing?.slug);
       res.json({ deleted: true });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete post' });
+    } catch (err) {
+      console.error('Delete post error:', err);
+      res.status(500).json({ error: 'Failed to delete post.' });
     }
   });
 
   app.post('/api/admin/ads', requireAdmin, async (req, res) => {
+    const parsed = createAdSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+
     try {
-      const slot = req.body?.slot === 'sidebar' ? 'sidebar' : 'inline';
-      const advertiserName = typeof req.body?.advertiserName === 'string' ? req.body.advertiserName.trim() : '';
-      const displayDomain = typeof req.body?.displayDomain === 'string' ? req.body.displayDomain.trim() : '';
-      const categoryLabel = typeof req.body?.categoryLabel === 'string' ? req.body.categoryLabel.trim() : '';
-      const headline = typeof req.body?.headline === 'string' ? req.body.headline.trim() : '';
-      const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
-      const ctaLabel = typeof req.body?.ctaLabel === 'string' ? req.body.ctaLabel.trim() : '';
-      const targetUrl = typeof req.body?.targetUrl === 'string' ? req.body.targetUrl.trim() : '';
-
-      if (!advertiserName || !headline || !targetUrl) {
-        res.status(400).json({ error: 'Advertiser name, headline, and affiliate URL are required.' });
-        return;
-      }
-
-      const parsedUrl = validateExternalUrl(targetUrl);
+      const data = parsed.data;
       const ad = await createAd({
-        slot,
-        advertiserName,
-        displayDomain: displayDomain || parsedUrl.hostname.replace(/^www\./, ''),
-        categoryLabel: categoryLabel || 'Partner Offer',
-        headline,
-        description: description || `${advertiserName} affiliate partner spotlight.`,
-        ctaLabel: ctaLabel || 'Visit Offer',
-        targetUrl,
-        sortOrder: Number.isFinite(req.body?.sortOrder) ? Number(req.body.sortOrder) : 0,
-        active: req.body?.active !== false,
+        slot: data.slot,
+        advertiserName: data.advertiserName,
+        displayDomain: data.displayDomain || data.targetUrl.hostname,
+        categoryLabel: data.categoryLabel || 'Partner Offer',
+        headline: data.headline,
+        description: data.description || `${data.advertiserName} affiliate partner spotlight.`,
+        ctaLabel: data.ctaLabel || 'Visit Offer',
+        targetUrl: data.targetUrl.url,
+        sortOrder: data.sortOrder,
+        active: data.active,
       });
 
       await addLog({
@@ -962,29 +1186,37 @@ ${urlsXml}
       });
       res.status(201).json({ ad });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create advertisement' });
+      console.error('Create ad error:', err);
+      res.status(400).json({ error: 'Failed to create advertisement.' });
     }
   });
 
   app.patch('/api/admin/ads/:id', requireAdmin, async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        res.status(400).json({ error: 'Invalid ad ID' });
-        return;
-      }
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid ad ID' });
+      return;
+    }
 
+    const parsed = updateAdSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+
+    try {
       const patch: Parameters<typeof updateAd>[1] = {};
-      if (req.body?.slot === 'inline' || req.body?.slot === 'sidebar') patch.slot = req.body.slot;
-      if (typeof req.body?.advertiserName === 'string') patch.advertiserName = req.body.advertiserName;
-      if (typeof req.body?.displayDomain === 'string') patch.displayDomain = req.body.displayDomain;
-      if (typeof req.body?.categoryLabel === 'string') patch.categoryLabel = req.body.categoryLabel;
-      if (typeof req.body?.headline === 'string') patch.headline = req.body.headline;
-      if (typeof req.body?.description === 'string') patch.description = req.body.description;
-      if (typeof req.body?.ctaLabel === 'string') patch.ctaLabel = req.body.ctaLabel;
-      if (typeof req.body?.targetUrl === 'string') patch.targetUrl = req.body.targetUrl;
-      if (typeof req.body?.active === 'boolean') patch.active = req.body.active;
-      if (Number.isFinite(req.body?.sortOrder)) patch.sortOrder = Number(req.body.sortOrder);
+      const data = parsed.data;
+      if (data.slot !== undefined) patch.slot = data.slot;
+      if (data.advertiserName !== undefined) patch.advertiserName = data.advertiserName;
+      if (data.displayDomain !== undefined) patch.displayDomain = data.displayDomain;
+      if (data.categoryLabel !== undefined) patch.categoryLabel = data.categoryLabel;
+      if (data.headline !== undefined) patch.headline = data.headline;
+      if (data.description !== undefined) patch.description = data.description;
+      if (data.ctaLabel !== undefined) patch.ctaLabel = data.ctaLabel;
+      if (data.targetUrl !== undefined) patch.targetUrl = data.targetUrl;
+      if (data.active !== undefined) patch.active = data.active;
+      if (data.sortOrder !== undefined) patch.sortOrder = data.sortOrder;
 
       const ad = await updateAd(id, patch);
       if (!ad) {
@@ -993,25 +1225,28 @@ ${urlsXml}
       }
       res.json({ ad });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update advertisement' });
+      console.error('Update ad error:', err);
+      res.status(400).json({ error: 'Failed to update advertisement.' });
     }
   });
 
   app.delete('/api/admin/ads/:id', requireAdmin, async (req, res) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid ad ID' });
+      return;
+    }
+
     try {
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        res.status(400).json({ error: 'Invalid ad ID' });
-        return;
-      }
       const ok = await deleteAd(id);
       if (!ok) {
         res.status(404).json({ error: 'Advertisement not found' });
         return;
       }
       res.json({ deleted: true });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete advertisement' });
+    } catch (err) {
+      console.error('Delete ad error:', err);
+      res.status(500).json({ error: 'Failed to delete advertisement.' });
     }
   });
 

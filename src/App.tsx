@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminPage } from './components/AdminPage';
 import { Header } from './components/Header';
 import { HomePage } from './components/HomePage';
+import { LegalPages, type LegalPageKind } from './components/LegalPages';
 import { PostPage } from './components/PostPage';
 import { getRouteFromWindow, isRelativeBase, toRouteHref, withBase } from './lib/paths';
 
@@ -198,6 +199,15 @@ export default function App() {
 
   const postMatch = pathname.match(/^\/post\/([a-z0-9-]+)\/?$/i);
   const categoryMatch = pathname.match(/^\/category\/([^/]+)\/?$/i);
+  const cleanPathname = pathname.replace(/\/+$/, '').toLowerCase();
+  const legalKind: LegalPageKind | null =
+    cleanPathname === '/privacy'
+      ? 'privacy'
+      : cleanPathname === '/terms'
+        ? 'terms'
+        : cleanPathname === '/contact'
+          ? 'contact'
+          : null;
 
   let decodedCategory = 'all';
   if (categoryMatch) {
@@ -220,6 +230,8 @@ export default function App() {
       <div className="flex-1">
         {isAdmin ? (
           <AdminPage token={adminToken} onSetToken={setAdminToken} onNavigate={navigate} />
+        ) : legalKind ? (
+          <LegalPages kind={legalKind} onNavigate={navigate} />
         ) : postMatch ? (
           <PostPage slug={postMatch[1].toLowerCase()} onNavigate={navigate} />
         ) : (
@@ -243,7 +255,7 @@ export default function App() {
               </p>
             </div>
 
-            <nav aria-label="Footer sections" className="shrink-0 space-y-2.5 md:text-right">
+            <nav aria-label="Footer sections" className="shrink-0 space-y-3 md:text-right">
               <h2 className="font-semibold uppercase tracking-wider text-xs text-zinc-900 dark:text-zinc-100">
                 Sections
               </h2>
@@ -282,6 +294,42 @@ export default function App() {
                     className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
                   >
                     Full Archive
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={toRouteHref('/privacy')}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('/privacy');
+                    }}
+                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
+                  >
+                    Privacy Policy
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={toRouteHref('/terms')}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('/terms');
+                    }}
+                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
+                  >
+                    Terms
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={toRouteHref('/contact')}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('/contact');
+                    }}
+                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
+                  >
+                    Contact
                   </a>
                 </li>
               </ul>

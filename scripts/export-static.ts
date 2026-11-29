@@ -205,8 +205,17 @@ ${rssItemsXml}
     fs.writeFileSync(path.join(targetDir, 'rss.xml'), rssXml, 'utf8');
 
     // Export XML Sitemap
+    const staticRoutes = [
+      { path: '/', changefreq: 'hourly', priority: '1.0' },
+      { path: '/privacy', changefreq: 'monthly', priority: '0.4' },
+      { path: '/terms', changefreq: 'monthly', priority: '0.4' },
+      { path: '/contact', changefreq: 'monthly', priority: '0.5' },
+    ];
     const sitemapUrls = [
-      `  <url>\n    <loc>${escapeXml(baseUrl)}/</loc>\n    <changefreq>hourly</changefreq>\n    <priority>1.0</priority>\n  </url>`,
+      ...staticRoutes.map(
+        (r) =>
+          `  <url>\n    <loc>${escapeXml(`${baseUrl}${r.path}`)}</loc>\n    <changefreq>${r.changefreq}</changefreq>\n    <priority>${r.priority}</priority>\n  </url>`
+      ),
       ...exportedPosts.map(
         (p) =>
           `  <url>\n    <loc>${escapeXml(`${baseUrl}/post/${p.slug}`)}</loc>\n    <lastmod>${new Date(p.updatedAt).toISOString()}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`
@@ -218,6 +227,10 @@ ${sitemapUrls}
 </urlset>`;
     fs.writeFileSync(path.join(targetDir, 'sitemap.xml'), sitemapXml, 'utf8');
 
+    // Export robots.txt without listing private or admin paths
+    const robotsTxt = `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${baseUrl}/sitemap.xml\n`;
+    fs.writeFileSync(path.join(targetDir, 'robots.txt'), robotsTxt, 'utf8');
+
     // GitHub Pages SPA deep-link fallback & Jekyll bypass
     const indexPath = path.join(targetDir, 'index.html');
     if (fs.existsSync(indexPath)) {
@@ -226,7 +239,7 @@ ${sitemapUrls}
     fs.writeFileSync(path.join(targetDir, '.nojekyll'), '', 'utf8');
 
     console.log(
-      `Static export complete: ${exportedPosts.length} post(s), ${exportedAds.length} ad(s), thumbnails, rss.xml, sitemap.xml, 404.html, and .nojekyll written to ${outDirArg}/.`
+      `Static export complete: ${exportedPosts.length} post(s), ${exportedAds.length} ad(s), thumbnails, rss.xml, sitemap.xml, robots.txt, 404.html, and .nojekyll written to ${outDirArg}/.`
     );
   } finally {
     await closeDb();
