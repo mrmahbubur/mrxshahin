@@ -22,10 +22,12 @@ const RESERVED_ROUTE_PREFIXES = [
   '/terms',
   '/contact',
   '/thumbnails',
+  '/static-data',
   '/health',
   '/robots.txt',
   '/sitemap.xml',
   '/rss.xml',
+  '/favicon.ico',
   '/assets',
   '/src',
 ];
