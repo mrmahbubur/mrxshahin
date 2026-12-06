@@ -5,6 +5,11 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import {
+  broadcastActiveAds,
+  verifyAdById,
+  verifyAllActiveAds,
+} from './server/adsService.ts';
+import {
   getAiControlStatus,
   getRecommendedIntervalMinutes,
   runAiMaintenanceAndControl,
@@ -55,6 +60,7 @@ import {
   emitPublicPostDeleted,
   emitPublicPostUpdated,
   subscribePublicPostEvents,
+  toPublicAdPayload,
 } from './server/events.ts';
 import { regeneratePostContent, regeneratePostThumbnailOnly } from './server/generator.ts';
 import { checkSingleSite, isCheckRunning, syncHubSitesOnly } from './server/monitor.ts';
@@ -67,7 +73,8 @@ import {
   verifyPasswordHash,
   verifySessionToken,
 } from './server/security.ts';
-import { estimateReadingTime } from './server/textUtils.ts';
+import { renderSeoHtmlDocument, type SeoSiteContext } from './server/seoRenderer.ts';
+import { categoryToSlug, estimateReadingTime } from './server/textUtils.ts';
 import { buildFallbackThumbnailPng, getThumbnailCachePath, saveThumbnailToDiskCache } from './server/thumbnails.ts';
 import {
   authBootstrapSchema,
@@ -133,73 +140,110 @@ function resolveBaseUrl(req: express.Request): string {
   return `${proto}://${host}`;
 }
 
-function escapeHtmlAttr(val: string): string {
-  return val
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
+async function injectRouteSeoAndPreRender(
+  templateHtml: string,
+  reqPath: string,
+  baseUrl: string
+): Promise<{ html: string; status: number }> {
+  const cleanPath = reqPath.split('?')[0].replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+  const ext = path.posix.extname(cleanPath);
+  if (ext && ext !== '.html') {
+    return { html: templateHtml, status: 404 };
+  }
 
-function injectPostSeoIntoHtml(html: string, baseUrl: string, post: {
-  title: string;
-  metaDescription: string;
-  slug: string;
-  siteName: string;
-  publishedAt: string;
-  updatedAt: string;
-}): string {
-  const fullTitle = `${post.title} – M R S Auto Blog`;
-  const postUrl = `${baseUrl}/post/${post.slug}`;
-  const thumbUrl = `${baseUrl}/thumbnails/${post.slug}.png`;
+  const [categories, sites, recentPosts, rawAds] = await Promise.all([
+    getCategoriesWithCounts(),
+    listSites(),
+    listAllPublishedPostsForFeed(20),
+    listActiveAds(),
+  ]);
 
-  const ldJson = JSON.stringify({
-    '@context': 'https://schema.org',
-    '@type': 'BlogPosting',
-    headline: post.title,
-    description: post.metaDescription,
-    image: thumbUrl,
-    url: postUrl,
-    datePublished: post.publishedAt,
-    dateModified: post.updatedAt,
-    publisher: {
-      '@type': 'Organization',
-      name: 'M R S Auto Blog',
-    },
-    about: {
-      '@type': 'WebSite',
-      name: post.siteName,
-    },
-  });
+  const totalPosts = categories.reduce((sum, item) => sum + item.count, 0);
+  const lastUpdatedIso =
+    recentPosts[0]?.updatedAt || recentPosts[0]?.publishedAt || new Date().toISOString();
 
-  const metaBlock = `
-    <title>${escapeHtmlAttr(fullTitle)}</title>
-    <meta name="description" content="${escapeHtmlAttr(post.metaDescription)}" />
-    <link rel="canonical" href="${escapeHtmlAttr(postUrl)}" />
-    <meta property="og:type" content="article" />
-    <meta property="og:title" content="${escapeHtmlAttr(fullTitle)}" />
-    <meta property="og:description" content="${escapeHtmlAttr(post.metaDescription)}" />
-    <meta property="og:url" content="${escapeHtmlAttr(postUrl)}" />
-    <meta property="og:image" content="${escapeHtmlAttr(thumbUrl)}" />
-    <meta property="og:image:type" content="image/png" />
-    <meta property="og:image:width" content="1280" />
-    <meta property="og:image:height" content="720" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="${escapeHtmlAttr(fullTitle)}" />
-    <meta name="twitter:description" content="${escapeHtmlAttr(post.metaDescription)}" />
-    <meta name="twitter:image" content="${escapeHtmlAttr(thumbUrl)}" />
-    <script type="application/ld+json">${ldJson.replace(/</g, '\\u003c')}</script>
-  `;
+  const ctx: SeoSiteContext = {
+    baseUrl,
+    routeBaseHref: '/',
+    totalPosts,
+    totalSites: sites.length,
+    categories,
+    ads: rawAds.map(toPublicAdPayload),
+    lastUpdatedIso,
+  };
 
-  return html
-    .replace(/<title>[\s\S]*?<\/title>/i, '')
-    .replace(/<meta\s+name="description"[\s\S]*?\/>/i, '')
-    .replace(/<meta\s+property="og:title"[\s\S]*?\/>/i, '')
-    .replace(/<meta\s+property="og:description"[\s\S]*?\/>/i, '')
-    .replace(/<meta\s+property="og:type"[\s\S]*?\/>/i, '')
-    .replace(/<meta\s+name="twitter:title"[\s\S]*?\/>/i, '')
-    .replace(/<meta\s+name="twitter:description"[\s\S]*?\/>/i, '')
-    .replace('</head>', `${metaBlock}\n  </head>`);
+  const postMatch = cleanPath.match(/^\/post\/([a-z0-9-]+)$/i);
+  if (postMatch) {
+    const safeSlug = postMatch[1].toLowerCase();
+    const post = await getPostBySlug(safeSlug, false);
+    if (!post) {
+      return { html: templateHtml, status: 404 };
+    }
+    const related = await getRelatedPosts(post.id, post.category, 3);
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'post', post, related }),
+      status: 200,
+    };
+  }
+
+  const categoryMatch = cleanPath.match(/^\/category\/([^/]+)$/i);
+  if (categoryMatch) {
+    let decoded = categoryMatch[1];
+    try {
+      decoded = decodeURIComponent(categoryMatch[1]);
+    } catch {
+      decoded = categoryMatch[1];
+    }
+    const lower = decoded.toLowerCase();
+    const matched = categories.find(
+      (c) => c.category.toLowerCase() === lower || categoryToSlug(c.category) === lower
+    );
+    if (!matched) {
+      return { html: templateHtml, status: 404 };
+    }
+    const catFeed = await listPublishedPosts({ category: matched.category, page: 1, limit: 24 });
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, {
+        kind: 'category',
+        category: matched.category,
+        posts: catFeed.posts,
+      }),
+      status: 200,
+    };
+  }
+
+  if (cleanPath === '/about') {
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'about', posts: recentPosts }),
+      status: 200,
+    };
+  }
+  if (cleanPath === '/guides') {
+    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'guides' }), status: 200 };
+  }
+  if (cleanPath === '/disclosure') {
+    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'disclosure' }), status: 200 };
+  }
+  if (cleanPath === '/privacy') {
+    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'privacy' }), status: 200 };
+  }
+  if (cleanPath === '/terms') {
+    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'terms' }), status: 200 };
+  }
+  if (cleanPath === '/contact') {
+    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'contact' }), status: 200 };
+  }
+  if (cleanPath === '/') {
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, {
+        kind: 'home',
+        posts: recentPosts.slice(0, 9),
+      }),
+      status: 200,
+    };
+  }
+
+  return { html: templateHtml, status: 404 };
 }
 
 async function backfillMissingThumbnails(): Promise<void> {
@@ -320,13 +364,38 @@ async function startServer(): Promise<void> {
     res.json({ status: 'ok' });
   });
 
-  // Robots.txt for public SEO without disclosing hidden admin route paths
+  // Robots.txt permitting search and AI crawlers without disclosing hidden admin paths
   app.get('/robots.txt', (req, res) => {
     const baseUrl = resolveBaseUrl(req);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     setStrictNoCacheHeaders(res);
     res.send(
-      `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${baseUrl}/sitemap.xml\n`
+      [
+        'User-agent: Googlebot',
+        'Allow: /',
+        '',
+        'User-agent: Bingbot',
+        'Allow: /',
+        '',
+        'User-agent: OAI-SearchBot',
+        'Allow: /',
+        '',
+        'User-agent: PerplexityBot',
+        'Allow: /',
+        '',
+        'User-agent: ClaudeBot',
+        'Allow: /',
+        '',
+        'User-agent: Applebot',
+        'Allow: /',
+        '',
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /api/',
+        '',
+        `Sitemap: ${baseUrl}/sitemap.xml`,
+        '',
+      ].join('\n')
     );
   });
 
@@ -425,17 +494,43 @@ ${itemsXml}
   app.get('/sitemap.xml', async (req, res) => {
     try {
       const baseUrl = resolveBaseUrl(req);
-      const posts = await listAllPublishedPostsForFeed(500);
+      const [posts, categories] = await Promise.all([
+        listAllPublishedPostsForFeed(500),
+        getCategoriesWithCounts(),
+      ]);
+      const latestArchiveIso =
+        posts[0]?.updatedAt || posts[0]?.publishedAt || new Date().toISOString();
+
       const staticRoutes = [
-        { path: '/', changefreq: 'hourly', priority: '1.0' },
-        { path: '/privacy', changefreq: 'monthly', priority: '0.4' },
-        { path: '/terms', changefreq: 'monthly', priority: '0.4' },
-        { path: '/contact', changefreq: 'monthly', priority: '0.5' },
+        { path: '/', changefreq: 'hourly', priority: '1.0', lastmod: latestArchiveIso },
+        { path: '/about', changefreq: 'monthly', priority: '0.6', lastmod: latestArchiveIso },
+        { path: '/guides', changefreq: 'weekly', priority: '0.7', lastmod: latestArchiveIso },
+        { path: '/disclosure', changefreq: 'monthly', priority: '0.5', lastmod: latestArchiveIso },
+        { path: '/privacy', changefreq: 'monthly', priority: '0.4', lastmod: latestArchiveIso },
+        { path: '/terms', changefreq: 'monthly', priority: '0.4', lastmod: latestArchiveIso },
+        { path: '/contact', changefreq: 'monthly', priority: '0.5', lastmod: latestArchiveIso },
       ];
+
+      const categoryRoutes = categories.map((cat) => {
+        const latestInCat = posts.find(
+          (p) => p.category.toLowerCase() === cat.category.toLowerCase()
+        );
+        return {
+          path: `/category/${categoryToSlug(cat.category)}`,
+          changefreq: 'daily',
+          priority: '0.8',
+          lastmod: latestInCat?.updatedAt || latestInCat?.publishedAt || latestArchiveIso,
+        };
+      });
+
       const urlsXml = [
         ...staticRoutes.map(
           (r) =>
-            `  <url>\n    <loc>${escapeXml(`${baseUrl}${r.path}`)}</loc>\n    <changefreq>${r.changefreq}</changefreq>\n    <priority>${r.priority}</priority>\n  </url>`
+            `  <url>\n    <loc>${escapeXml(`${baseUrl}${r.path}`)}</loc>\n    <lastmod>${new Date(r.lastmod).toISOString()}</lastmod>\n    <changefreq>${r.changefreq}</changefreq>\n    <priority>${r.priority}</priority>\n  </url>`
+        ),
+        ...categoryRoutes.map(
+          (c) =>
+            `  <url>\n    <loc>${escapeXml(`${baseUrl}${c.path}`)}</loc>\n    <lastmod>${new Date(c.lastmod).toISOString()}</lastmod>\n    <changefreq>${c.changefreq}</changefreq>\n    <priority>${c.priority}</priority>\n  </url>`
         ),
         ...posts.map(
           (p) =>
@@ -507,15 +602,22 @@ ${urlsXml}
     try {
       const { category, search, page, limit } = parsedQuery.data;
 
-      const [feed, categories] = await Promise.all([
-        listPublishedPosts({
-          category: category || undefined,
-          search: search || undefined,
-          page,
-          limit,
-        }),
-        getCategoriesWithCounts(),
-      ]);
+      const categories = await getCategoriesWithCounts();
+      let resolvedCategory: string | undefined = undefined;
+      if (category && category.toLowerCase() !== 'all') {
+        const lower = category.toLowerCase();
+        const matched = categories.find(
+          (c) => c.category.toLowerCase() === lower || categoryToSlug(c.category) === lower
+        );
+        resolvedCategory = matched ? matched.category : category;
+      }
+
+      const feed = await listPublishedPosts({
+        category: resolvedCategory,
+        search: search || undefined,
+        page,
+        limit,
+      });
 
       const publicPosts = feed.posts.map((p) => ({
         id: p.id,
@@ -642,17 +744,7 @@ ${urlsXml}
     try {
       const ads = await listActiveAds();
       res.json({
-        ads: ads.map((ad) => ({
-          id: ad.id,
-          slot: ad.slot,
-          advertiserName: ad.advertiserName,
-          displayDomain: ad.displayDomain,
-          categoryLabel: ad.categoryLabel,
-          headline: ad.headline,
-          description: ad.description,
-          ctaLabel: ad.ctaLabel,
-          targetUrl: ad.targetUrl,
-        })),
+        ads: ads.map(toPublicAdPayload),
       });
     } catch {
       res.status(500).json({ error: 'Failed to load advertisements' });
@@ -1166,7 +1258,7 @@ ${urlsXml}
 
     try {
       const data = parsed.data;
-      const ad = await createAd({
+      const created = await createAd({
         slot: data.slot,
         advertiserName: data.advertiserName,
         displayDomain: data.displayDomain || data.targetUrl.hostname,
@@ -1179,15 +1271,50 @@ ${urlsXml}
         active: data.active,
       });
 
+      const verified = created.active ? (await verifyAdById(created.id)).ad ?? created : created;
+      if (!created.active) {
+        await broadcastActiveAds();
+      }
+
       await addLog({
         level: 'info',
         action: 'ad_created',
-        message: `Added affiliate ad "${ad.advertiserName}" (${ad.slot})`,
+        message: `Added affiliate ad "${verified.advertiserName}" (${verified.slot})`,
       });
-      res.status(201).json({ ad });
+      res.status(201).json({ ad: verified });
     } catch (err) {
       console.error('Create ad error:', err);
       res.status(400).json({ error: 'Failed to create advertisement.' });
+    }
+  });
+
+  app.post('/api/admin/ads/verify', requireAdmin, async (_req, res) => {
+    try {
+      const result = await verifyAllActiveAds(true);
+      res.json(result);
+    } catch (err) {
+      console.error('Verify all ads error:', err);
+      res.status(500).json({ error: 'Failed to verify advertisements.' });
+    }
+  });
+
+  app.post('/api/admin/ads/:id/verify', requireAdmin, async (req, res) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid ad ID' });
+      return;
+    }
+
+    try {
+      const result = await verifyAdById(id);
+      if (!result.ad) {
+        res.status(404).json({ error: 'Advertisement not found' });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('Verify single ad error:', err);
+      res.status(500).json({ error: 'Failed to verify advertisement.' });
     }
   });
 
@@ -1218,12 +1345,20 @@ ${urlsXml}
       if (data.active !== undefined) patch.active = data.active;
       if (data.sortOrder !== undefined) patch.sortOrder = data.sortOrder;
 
-      const ad = await updateAd(id, patch);
-      if (!ad) {
+      const updated = await updateAd(id, patch);
+      if (!updated) {
         res.status(404).json({ error: 'Advertisement not found' });
         return;
       }
-      res.json({ ad });
+
+      const shouldVerify =
+        updated.active && (data.targetUrl !== undefined || data.active === true || updated.lastStatus === 'pending');
+      const finalAd = shouldVerify ? (await verifyAdById(updated.id)).ad ?? updated : updated;
+      if (!shouldVerify) {
+        await broadcastActiveAds();
+      }
+
+      res.json({ ad: finalAd });
     } catch (err) {
       console.error('Update ad error:', err);
       res.status(400).json({ error: 'Failed to update advertisement.' });
@@ -1243,6 +1378,7 @@ ${urlsXml}
         res.status(404).json({ error: 'Advertisement not found' });
         return;
       }
+      await broadcastActiveAds();
       res.json({ deleted: true });
     } catch (err) {
       console.error('Delete ad error:', err);
@@ -1270,20 +1406,21 @@ ${urlsXml}
         let template = fs.readFileSync(templatePath, 'utf-8');
         template = await vite.transformIndexHtml(req.originalUrl, template);
 
+        let responseStatus = 200;
         if (isAdminHtmlRequest(req.originalUrl)) {
           template = injectAdminRouteIntoHtml(template);
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         } else {
-          const match = req.originalUrl.match(/^\/post\/([a-z0-9-]+)(?:\?.*)?$/i);
-          if (match) {
-            const post = await getPostBySlug(match[1].toLowerCase(), false);
-            if (post) {
-              template = injectPostSeoIntoHtml(template, resolveBaseUrl(req), post);
-            }
-          }
+          const rendered = await injectRouteSeoAndPreRender(
+            template,
+            req.originalUrl,
+            resolveBaseUrl(req)
+          );
+          template = rendered.html;
+          responseStatus = rendered.status;
         }
 
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(template);
+        res.status(responseStatus).set({ 'Content-Type': 'text/html' }).end(template);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
         next(err);
@@ -1307,22 +1444,23 @@ ${urlsXml}
       try {
         const indexPath = path.join(distDir, 'index.html');
         let html = fs.readFileSync(indexPath, 'utf-8');
+        let responseStatus = 200;
 
         if (isAdminHtmlRequest(req.originalUrl)) {
           html = injectAdminRouteIntoHtml(html);
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         } else {
-          const match = req.originalUrl.match(/^\/post\/([a-z0-9-]+)(?:\?.*)?$/i);
-          if (match) {
-            const post = await getPostBySlug(match[1].toLowerCase(), false);
-            if (post) {
-              html = injectPostSeoIntoHtml(html, resolveBaseUrl(req), post);
-            }
-          }
+          const rendered = await injectRouteSeoAndPreRender(
+            html,
+            req.originalUrl,
+            resolveBaseUrl(req)
+          );
+          html = rendered.html;
+          responseStatus = rendered.status;
         }
 
         res
-          .status(200)
+          .status(responseStatus)
           .set({
             'Content-Type': 'text/html',
             'Cache-Control': 'no-cache',
@@ -1380,10 +1518,13 @@ ${urlsXml}
       `M R S Auto Blog listening on http://0.0.0.0:${PORT} (mode: ${IS_PROD ? 'production' : 'development'}, DB: ${getDbEngine()}, controller: AI autonomous, cadence: ${cadenceLabel})`
     );
 
-    // Run non-blocking hub sync, monitoring, and AI self-healing maintenance immediately on startup
+    // Verify active affiliate ads immediately on startup, then run hub sync & monitoring
     startupTimer = setTimeout(async () => {
       try {
-        await runAutonomousCycle('startup');
+        await Promise.allSettled([
+          verifyAllActiveAds(false),
+          runAutonomousCycle('startup'),
+        ]);
       } catch (err) {
         console.error('Initial startup autonomous AI error:', err);
       } finally {

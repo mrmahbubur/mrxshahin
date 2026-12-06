@@ -1,6 +1,15 @@
 import { ArrowRight, ChevronLeft, ChevronRight, RefreshCw, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { fetchAdsWithFallback, fetchPostsWithFallback, isStaticMode, toRouteHref, updateSearchInUrl, withBase } from '../lib/paths';
+import {
+  categoryToSlug,
+  fetchAdsWithFallback,
+  fetchPostsWithFallback,
+  isStaticMode,
+  resolveCategoryFromParam,
+  toRouteHref,
+  updateSearchInUrl,
+  withBase,
+} from '../lib/paths';
 import type { CategoryCount, PublicAd, PublicPostSummary } from '../types';
 import { SponsoredAdUnit } from './SponsoredAdUnit';
 import { ThumbnailImage } from './ThumbnailImage';
@@ -103,34 +112,36 @@ export function HomePage({
     [page, selectedCategory, activeSearch]
   );
 
+  const activeCategoryName =
+    selectedCategory === 'all'
+      ? 'all'
+      : resolveCategoryFromParam(selectedCategory, categories);
+
   useEffect(() => {
     if (activeSearch) {
       document.title = `Search: ${activeSearch} – M R S Auto Blog`;
-    } else if (selectedCategory !== 'all') {
-      document.title = `${selectedCategory} – M R S Auto Blog`;
+    } else if (activeCategoryName !== 'all') {
+      document.title = `${activeCategoryName} – M R S Auto Blog`;
     } else {
-      document.title = 'M R S Auto Blog – Real-Time Website Updates & Innovation Dispatches';
+      document.title = 'M R S Auto Blog – Website Updates & Tech Dispatches';
     }
     loadData();
-  }, [loadData, activeSearch, selectedCategory]);
+  }, [loadData, activeSearch, activeCategoryName]);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchAdsWithFallback()
-      .then((loadedAds) => {
-        if (!cancelled) {
-          setAds(loadedAds);
-        }
-      })
-      .catch(() => {
-        // fail silent if ads endpoint is temporarily unavailable
-      });
-    return () => {
-      cancelled = true;
-    };
+  const loadAds = useCallback(async () => {
+    try {
+      const loadedAds = await fetchAdsWithFallback();
+      setAds(loadedAds);
+    } catch {
+      // fail silent if ads endpoint is temporarily unavailable
+    }
   }, []);
 
-  // Real-time live inclusion of newly published, edited, or removed posts via SSE
+  useEffect(() => {
+    void loadAds();
+  }, [loadAds]);
+
+  // Real-time live inclusion of newly published, edited, or removed posts and ads via SSE
   useEffect(() => {
     if (typeof window === 'undefined' || typeof EventSource === 'undefined' || isStaticMode()) {
       return;
@@ -142,6 +153,7 @@ export function HomePage({
     source.onopen = () => {
       if (hasOpenedOnce) {
         void loadData({ silent: true });
+        void loadAds();
       }
       hasOpenedOnce = true;
     };
@@ -156,7 +168,12 @@ export function HomePage({
             if (prev.some((p) => p.id === incoming.id)) return prev;
             return [incoming, ...prev].slice(0, 5);
           });
-          const matchesCategory = selectedCategory === 'all' || incoming.category === selectedCategory;
+          const resolvedTargetCategory =
+            selectedCategory === 'all'
+              ? 'all'
+              : resolveCategoryFromParam(selectedCategory, categories);
+          const matchesCategory =
+            resolvedTargetCategory === 'all' || incoming.category === resolvedTargetCategory;
           if (matchesCategory && !activeSearch && page === 1) {
             setPosts((prev) => {
               if (prev.some((p) => p.id === incoming.id)) return prev;
@@ -188,13 +205,28 @@ export function HomePage({
       void loadData({ silent: true });
     };
 
+    const handleAdsUpdated = (ev: MessageEvent) => {
+      try {
+        const payload = JSON.parse(ev.data) as { ads?: PublicAd[] };
+        if (Array.isArray(payload.ads)) {
+          setAds(payload.ads);
+          return;
+        }
+      } catch {
+        // ignore malformed SSE JSON
+      }
+      void loadAds();
+    };
+
     source.addEventListener('post:published', handlePublished as EventListener);
     source.addEventListener('post:updated', handleUpdated as EventListener);
     source.addEventListener('post:deleted', handleDeleted as EventListener);
+    source.addEventListener('ads:updated', handleAdsUpdated as EventListener);
 
     const syncTimer = setInterval(() => {
       if (document.visibilityState === 'visible') {
         void loadData({ silent: true });
+        void loadAds();
       }
     }, 45_000);
 
@@ -202,7 +234,7 @@ export function HomePage({
       clearInterval(syncTimer);
       source.close();
     };
-  }, [loadData, selectedCategory, activeSearch, page]);
+  }, [loadData, loadAds, selectedCategory, activeSearch, page]);
 
   // Debounce search input & sync URL query cleanly
   useEffect(() => {
@@ -213,15 +245,15 @@ export function HomePage({
         setActiveSearch(trimmed);
         if (typeof window !== 'undefined') {
           const base =
-            selectedCategory !== 'all'
-              ? `/category/${encodeURIComponent(selectedCategory)}`
+            activeCategoryName !== 'all'
+              ? `/category/${categoryToSlug(activeCategoryName)}`
               : '/';
           updateSearchInUrl(base, trimmed);
         }
       }
     }, 280);
     return () => clearTimeout(timer);
-  }, [searchInput, activeSearch, selectedCategory]);
+  }, [searchInput, activeSearch, activeCategoryName]);
 
   const handleSelectCategory = (cat: string) => {
     setSelectedCategory(cat);
@@ -230,7 +262,7 @@ export function HomePage({
     if (cat === 'all') {
       onNavigate(`/${qSuffix}`);
     } else {
-      onNavigate(`/category/${encodeURIComponent(cat)}${qSuffix}`);
+      onNavigate(`/category/${categoryToSlug(cat)}${qSuffix}`);
     }
   };
 
@@ -243,10 +275,12 @@ export function HomePage({
   };
 
   const showFeatured =
-    page === 1 && selectedCategory === 'all' && !activeSearch && posts.length > 0;
+    page === 1 && activeCategoryName === 'all' && !activeSearch && posts.length > 0;
   const featuredPost = showFeatured ? posts[0] : null;
   const streamPosts = showFeatured ? posts.slice(1) : posts;
   const totalArchiveCount = categories.reduce((acc, item) => acc + item.count, 0);
+  const latestUpdateIso = posts[0]?.updatedAt || recentDispatches[0]?.updatedAt || null;
+  const categorySources = Array.from(new Set(posts.map((p) => p.siteName))).slice(0, 6);
   const inlineAds = ads.filter((ad) => ad.slot === 'inline');
   const sidebarAds = ads.filter((ad) => ad.slot === 'sidebar');
   const leadStreamPosts = streamPosts.length > 2 ? streamPosts.slice(0, 2) : streamPosts;
@@ -276,13 +310,16 @@ export function HomePage({
       <div className="flex flex-1 flex-col justify-between p-5 space-y-4">
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-            <button
-              type="button"
-              onClick={() => handleSelectCategory(post.category)}
+            <a
+              href={toRouteHref(`/category/${categoryToSlug(post.category)}`)}
+              onClick={(e) => {
+                e.preventDefault();
+                handleSelectCategory(post.category);
+              }}
               className="font-medium text-blue-700 dark:text-blue-400 hover:underline"
             >
               {post.category}
-            </button>
+            </a>
             <span aria-hidden="true">·</span>
             <time dateTime={post.publishedAt} className="tabular-nums">
               {formatDate(post.publishedAt)}
@@ -377,13 +414,16 @@ export function HomePage({
             <div className="lg:col-span-5 flex flex-col justify-between py-1">
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectCategory(featuredPost.category)}
+                  <a
+                    href={toRouteHref(`/category/${categoryToSlug(featuredPost.category)}`)}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleSelectCategory(featuredPost.category);
+                    }}
                     className="text-blue-700 dark:text-blue-400 font-semibold hover:underline"
                   >
                     {featuredPost.category}
-                  </button>
+                  </a>
                   <span aria-hidden="true">·</span>
                   <time dateTime={featuredPost.publishedAt} className="tabular-nums">
                     {formatDate(featuredPost.publishedAt)}
@@ -426,13 +466,15 @@ export function HomePage({
             </div>
           </div>
         </section>
-      ) : posts.length === 0 && !activeSearch && selectedCategory === 'all' ? (
+      ) : posts.length === 0 && !activeSearch && activeCategoryName === 'all' ? (
         <section className="border-b border-zinc-200 dark:border-zinc-800 pb-12">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
             <div className="lg:col-span-7 overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-900">
               <img
                 src={withBase('/src/assets/images/editorial_hero_abstract_1795437088233.jpg')}
                 alt="M R S Auto Blog editorial publication"
+                width={1280}
+                height={720}
                 referrerPolicy="no-referrer"
                 className="aspect-video w-full lg:h-full object-cover"
               />
@@ -453,27 +495,31 @@ export function HomePage({
       ) : null}
 
       {/* Active Category or Search Context Banner */}
-      {(selectedCategory !== 'all' || activeSearch) && (
+      {(activeCategoryName !== 'all' || activeSearch) && (
         <section className="border-b border-zinc-200 dark:border-zinc-800 pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div>
             <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
               {activeSearch ? 'Search Results' : 'Label Archive'}
             </p>
             <h1 className="font-display text-3xl font-semibold text-zinc-900 dark:text-zinc-50 mt-1">
-              {activeSearch ? `Results for “${activeSearch}”` : selectedCategory}
+              {activeSearch ? `Results for “${activeSearch}”` : activeCategoryName}
             </h1>
           </div>
-          <div className="flex items-center gap-4 text-xs">
+          <div className="flex flex-wrap items-center gap-4 text-xs">
             <span className="text-zinc-500 dark:text-zinc-400 tabular-nums">
               {totalPosts} {totalPosts === 1 ? 'article' : 'articles'}
+              {latestUpdateIso ? ` · Last updated ${formatDate(latestUpdateIso)}` : ''}
             </span>
-            <button
-              type="button"
-              onClick={resetAllFilters}
+            <a
+              href={toRouteHref('/')}
+              onClick={(e) => {
+                e.preventDefault();
+                resetAllFilters();
+              }}
               className="font-medium text-blue-700 dark:text-blue-400 hover:underline"
             >
               View all posts
-            </button>
+            </a>
           </div>
         </section>
       )}
@@ -482,33 +528,142 @@ export function HomePage({
       <div id="archive" className="scroll-mt-24 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
         {/* Main Column: Label Filter Bar + Editorial Blog Stream */}
         <div className="lg:col-span-8 space-y-8">
-          <div id="labels" className="scroll-mt-24 flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-zinc-200 dark:border-zinc-800">
-            <button
-              type="button"
-              onClick={() => handleSelectCategory('all')}
-              className={`px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
-                selectedCategory === 'all'
+          <nav id="labels" aria-label="Category labels" className="scroll-mt-24 flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-zinc-200 dark:border-zinc-800">
+            <a
+              href={toRouteHref('/')}
+              onClick={(e) => {
+                e.preventDefault();
+                handleSelectCategory('all');
+              }}
+              aria-current={activeCategoryName === 'all' ? 'page' : undefined}
+              className={`inline-flex items-center px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
+                activeCategoryName === 'all'
                   ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
                   : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
               }`}
             >
               All Dispatches
-            </button>
-            {categories.map((cat) => (
-              <button
-                key={cat.category}
-                type="button"
-                onClick={() => handleSelectCategory(cat.category)}
-                className={`px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
-                  selectedCategory === cat.category
-                    ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
-                }`}
-              >
-                {cat.category} <span className="opacity-65 tabular-nums">({cat.count})</span>
-              </button>
-            ))}
-          </div>
+            </a>
+            {categories.map((cat) => {
+              const isSelected = activeCategoryName.toLowerCase() === cat.category.toLowerCase();
+              return (
+                <a
+                  key={cat.category}
+                  href={toRouteHref(`/category/${categoryToSlug(cat.category)}`)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleSelectCategory(cat.category);
+                  }}
+                  aria-current={isSelected ? 'page' : undefined}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
+                    isSelected
+                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                      : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
+                  }`}
+                >
+                  <span>{cat.category}</span>
+                  <span className="opacity-65 tabular-nums">({cat.count})</span>
+                </a>
+              );
+            })}
+          </nav>
+
+          {activeCategoryName !== 'all' && !activeSearch && posts.length > 0 && (
+            <section
+              aria-label={`${activeCategoryName} overview and FAQ`}
+              className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-6 space-y-5"
+            >
+              <div className="space-y-2">
+                <p className="text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed">
+                  This section tracks {totalPosts} published{' '}
+                  {totalPosts === 1 ? 'dispatch' : 'dispatches'} in{' '}
+                  <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
+                    {activeCategoryName}
+                  </strong>
+                  {categorySources.length > 0 ? ` covering ${categorySources.join(', ')}` : ''}.
+                  Every entry is built from observed live source snapshots and shows its verified
+                  update date.
+                </p>
+                {latestUpdateIso && (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Last updated:{' '}
+                    <time dateTime={latestUpdateIso}>{formatDate(latestUpdateIso)}</time>
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <h2 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+                  Source Comparison &amp; Reader Notes
+                </h2>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  [ADD YOUR OWN EXPERIENCE HERE: Optional editorial overview or hands-on buying guidance for {activeCategoryName}]
+                </p>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
+                      <th className="py-2 pr-4 font-semibold">Dispatch</th>
+                      <th className="py-2 pr-4 font-semibold">Source</th>
+                      <th className="py-2 pr-4 font-semibold">Read Time</th>
+                      <th className="py-2 font-semibold">Updated</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+                    {posts.slice(0, 6).map((item) => (
+                      <tr key={item.id}>
+                        <td className="py-2 pr-4">
+                          <a
+                            href={toRouteHref(`/post/${item.slug}`)}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              onNavigate(`/post/${item.slug}`);
+                            }}
+                            className="font-medium text-blue-700 dark:text-blue-400 hover:underline"
+                          >
+                            {item.title}
+                          </a>
+                        </td>
+                        <td className="py-2 pr-4 text-zinc-700 dark:text-zinc-300">{item.siteName}</td>
+                        <td className="py-2 pr-4 tabular-nums text-zinc-600 dark:text-zinc-400">
+                          {item.readingTimeMinutes} min
+                        </td>
+                        <td className="py-2 tabular-nums text-zinc-600 dark:text-zinc-400">
+                          {formatDate(item.updatedAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="space-y-2.5 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+                <h2 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+                  Frequently Asked Questions
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs leading-relaxed">
+                  <div>
+                    <h3 className="font-semibold text-zinc-900 dark:text-zinc-100">
+                      How are {activeCategoryName} entries kept current?
+                    </h3>
+                    <p className="text-zinc-600 dark:text-zinc-300 mt-1">
+                      Dispatches update automatically from monitored live websites, feeds, and release notes when new content or changes are detected.
+                    </p>
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-zinc-900 dark:text-zinc-100">
+                      Where can I read full source details?
+                    </h3>
+                    <p className="text-zinc-600 dark:text-zinc-300 mt-1">
+                      Open any dispatch below to view structured summaries and a direct attribution link to the monitored external site.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
 
           {streamPosts.length > 0 ? (
             <div className="space-y-8">
@@ -519,7 +674,7 @@ export function HomePage({
               {inlineAds.length > 0 && (
                 <div className="space-y-4">
                   {inlineAds.map((ad) => (
-                    <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" />
+                    <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" onNavigate={onNavigate} />
                   ))}
                 </div>
               )}
@@ -530,7 +685,7 @@ export function HomePage({
                 </div>
               )}
             </div>
-          ) : (selectedCategory !== 'all' || activeSearch) && !loading ? (
+          ) : (activeCategoryName !== 'all' || activeSearch) && !loading ? (
             <div className="space-y-8">
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-10 text-center space-y-3">
                 <p className="text-base font-medium text-zinc-800 dark:text-zinc-200">
@@ -547,7 +702,7 @@ export function HomePage({
               {inlineAds.length > 0 && (
                 <div className="space-y-4">
                   {inlineAds.map((ad) => (
-                    <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" />
+                    <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" onNavigate={onNavigate} />
                   ))}
                 </div>
               )}
@@ -555,7 +710,7 @@ export function HomePage({
           ) : inlineAds.length > 0 && !loading ? (
             <div className="space-y-4">
               {inlineAds.map((ad) => (
-                <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" />
+                <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" onNavigate={onNavigate} />
               ))}
             </div>
           ) : null}
@@ -615,8 +770,8 @@ export function HomePage({
                     setActiveSearch('');
                     setPage(1);
                     const base =
-                      selectedCategory !== 'all'
-                        ? `/category/${encodeURIComponent(selectedCategory)}`
+                      activeCategoryName !== 'all'
+                        ? `/category/${categoryToSlug(activeCategoryName)}`
                         : '/';
                     onNavigate(base);
                   }}
@@ -684,11 +839,15 @@ export function HomePage({
               </h2>
               <ul className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70 text-sm">
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectCategory('all')}
+                  <a
+                    href={toRouteHref('/')}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleSelectCategory('all');
+                    }}
+                    aria-current={activeCategoryName === 'all' ? 'page' : undefined}
                     className={`w-full py-2.5 flex items-center justify-between text-left transition-colors ${
-                      selectedCategory === 'all'
+                      activeCategoryName === 'all'
                         ? 'font-semibold text-blue-700 dark:text-blue-400'
                         : 'text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
                     }`}
@@ -697,26 +856,33 @@ export function HomePage({
                     <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
                       {totalArchiveCount}
                     </span>
-                  </button>
+                  </a>
                 </li>
-                {categories.map((cat) => (
-                  <li key={cat.category}>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectCategory(cat.category)}
-                      className={`w-full py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
-                        selectedCategory === cat.category
-                          ? 'font-semibold text-blue-700 dark:text-blue-400'
-                          : 'text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                      }`}
-                    >
-                      <span className="truncate">{cat.category}</span>
-                      <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
-                        {cat.count}
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                {categories.map((cat) => {
+                  const isSelected = activeCategoryName.toLowerCase() === cat.category.toLowerCase();
+                  return (
+                    <li key={cat.category}>
+                      <a
+                        href={toRouteHref(`/category/${categoryToSlug(cat.category)}`)}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          handleSelectCategory(cat.category);
+                        }}
+                        aria-current={isSelected ? 'page' : undefined}
+                        className={`w-full py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                          isSelected
+                            ? 'font-semibold text-blue-700 dark:text-blue-400'
+                            : 'text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                        }`}
+                      >
+                        <span className="truncate">{cat.category}</span>
+                        <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
+                          {cat.count}
+                        </span>
+                      </a>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}
@@ -725,7 +891,7 @@ export function HomePage({
           {sidebarAds.length > 0 && (
             <section aria-label="Partner Recommendations" className="border-t border-zinc-200 dark:border-zinc-800 pt-7 space-y-4">
               {sidebarAds.map((ad) => (
-                <SponsoredAdUnit key={ad.id} ad={ad} variant="sidebar" />
+                <SponsoredAdUnit key={ad.id} ad={ad} variant="sidebar" onNavigate={onNavigate} />
               ))}
             </section>
           )}
@@ -738,7 +904,34 @@ export function HomePage({
             <p className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
               Editorial publication tracking real-time software launches, technical guides, and web platform innovations as they go live.
             </p>
-            <div className="flex items-center gap-5 pt-1 text-xs font-medium">
+            {latestUpdateIso && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Archive updated{' '}
+                <time dateTime={latestUpdateIso}>{formatDate(latestUpdateIso)}</time> ·{' '}
+                {totalArchiveCount} total dispatches
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1 text-xs font-medium">
+              <a
+                href={toRouteHref('/about')}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('/about');
+                }}
+                className="text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline"
+              >
+                About Us
+              </a>
+              <a
+                href={toRouteHref('/disclosure')}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('/disclosure');
+                }}
+                className="text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline"
+              >
+                Disclosure
+              </a>
               <a
                 href={withBase('/rss.xml')}
                 target="_blank"

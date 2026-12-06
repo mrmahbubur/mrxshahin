@@ -35,6 +35,7 @@ export function Header({ currentPath, onNavigate, darkMode, onToggleDarkMode }: 
 
   const isHomeActive = currentPath === '/';
   const isLabelsActive = currentPath.startsWith('/category/');
+  const isAboutActive = currentPath === '/about';
 
   return (
     <header className="sticky top-0 z-40 border-b border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6]/95 dark:bg-[#0B0E14]/95 backdrop-blur-sm">
@@ -83,11 +84,16 @@ export function Header({ currentPath, onNavigate, darkMode, onToggleDarkMode }: 
             Labels
           </a>
           <a
-            href={toRouteHref('/#archive')}
-            onClick={(e) => handleLinkClick(e, '/#archive')}
-            className="whitespace-nowrap shrink-0 transition-colors hover:text-zinc-900 dark:hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-600"
+            href={toRouteHref('/about')}
+            aria-current={isAboutActive ? 'page' : undefined}
+            onClick={(e) => handleLinkClick(e, '/about')}
+            className={`whitespace-nowrap shrink-0 transition-colors hover:text-zinc-900 dark:hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-600 ${
+              isAboutActive
+                ? 'text-zinc-900 dark:text-zinc-100 underline underline-offset-8 decoration-blue-700 dark:decoration-blue-400 decoration-2'
+                : ''
+            }`}
           >
-            Archive
+            About
           </a>
           <a
             href={withBase('/rss.xml')}
@@ -147,11 +153,12 @@ export function Header({ currentPath, onNavigate, darkMode, onToggleDarkMode }: 
             Labels
           </a>
           <a
-            href={toRouteHref('/#archive')}
-            onClick={(e) => handleLinkClick(e, '/#archive')}
+            href={toRouteHref('/about')}
+            aria-current={isAboutActive ? 'page' : undefined}
+            onClick={(e) => handleLinkClick(e, '/about')}
             className="px-3 py-2.5 text-sm font-medium text-zinc-800 dark:text-zinc-200 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
           >
-            Archive
+            About
           </a>
           <a
             href={withBase('/rss.xml')}

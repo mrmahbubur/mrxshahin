@@ -1,12 +1,13 @@
 import { EventEmitter } from 'node:events';
-import type { PostRecord, PublicPostSummary } from './types.ts';
+import type { AdRecord, PostRecord, PublicAd, PublicPostSummary } from './types.ts';
 
 export type PublicPostPayload = Omit<PublicPostSummary, 'siteId' | 'status'>;
 
 export type PublicPostStreamEvent =
   | { type: 'post:published'; post: PublicPostPayload }
   | { type: 'post:updated'; post: PublicPostPayload }
-  | { type: 'post:deleted'; id: number; slug?: string };
+  | { type: 'post:deleted'; id: number; slug?: string }
+  | { type: 'ads:updated'; ads: PublicAd[] };
 
 const emitter = new EventEmitter();
 emitter.setMaxListeners(0);
@@ -28,6 +29,20 @@ export function toPublicPostSummary(post: PostRecord): PublicPostPayload {
     thumbnailUrl: post.thumbnailUrl,
     publishedAt: post.publishedAt,
     updatedAt: post.updatedAt,
+  };
+}
+
+export function toPublicAdPayload(ad: AdRecord): PublicAd {
+  return {
+    id: ad.id,
+    slot: ad.slot,
+    advertiserName: ad.advertiserName,
+    displayDomain: ad.displayDomain,
+    categoryLabel: ad.categoryLabel,
+    headline: ad.headline,
+    description: ad.description,
+    ctaLabel: ad.ctaLabel,
+    targetUrl: ad.targetUrl,
   };
 }
 
@@ -68,5 +83,12 @@ export function emitPublicPostDeleted(id: number, slug?: string): void {
     type: 'post:deleted',
     id,
     slug,
+  } satisfies PublicPostStreamEvent);
+}
+
+export function emitPublicAdsUpdated(ads: AdRecord[]): void {
+  emitter.emit(PUBLIC_POST_EVENT, {
+    type: 'ads:updated',
+    ads: ads.filter((ad) => ad.active).map(toPublicAdPayload),
   } satisfies PublicPostStreamEvent);
 }

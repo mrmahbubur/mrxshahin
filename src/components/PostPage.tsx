@@ -1,6 +1,14 @@
 import { ArrowLeft, ArrowUpRight, Check, Copy, Share2 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
-import { fetchAdsWithFallback, fetchPostBySlugWithFallback, isRelativeBase, isStaticMode, toRouteHref, withBase } from '../lib/paths';
+import {
+  categoryToSlug,
+  fetchAdsWithFallback,
+  fetchPostBySlugWithFallback,
+  isRelativeBase,
+  isStaticMode,
+  toRouteHref,
+  withBase,
+} from '../lib/paths';
 import type { FullPost, PublicAd, PublicPostSummary } from '../types';
 import { SponsoredAdUnit } from './SponsoredAdUnit';
 import { ThumbnailImage } from './ThumbnailImage';
@@ -173,11 +181,32 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
         });
     };
 
+    const fetchAds = () => {
+      fetchAdsWithFallback()
+        .then((loadedAds) => {
+          if (!cancelled) {
+            setAds(loadedAds);
+          }
+        })
+        .catch(() => {
+          // ignore passive ad fetch errors
+        });
+    };
+
     fetchPost(false);
+    fetchAds();
 
     let source: EventSource | null = null;
     if (typeof window !== 'undefined' && typeof EventSource !== 'undefined' && !isStaticMode()) {
+      let hasOpenedOnce = false;
       source = new EventSource(withBase('/api/posts/stream'));
+      source.onopen = () => {
+        if (hasOpenedOnce) {
+          fetchPost(true);
+          fetchAds();
+        }
+        hasOpenedOnce = true;
+      };
       const handleEvent = (ev: MessageEvent) => {
         try {
           const payload = JSON.parse(ev.data) as { slug?: string; post?: { slug?: string } };
@@ -189,9 +218,22 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
           // ignore malformed SSE JSON
         }
       };
+      const handleAdsUpdated = (ev: MessageEvent) => {
+        try {
+          const payload = JSON.parse(ev.data) as { ads?: PublicAd[] };
+          if (!cancelled && Array.isArray(payload.ads)) {
+            setAds(payload.ads);
+            return;
+          }
+        } catch {
+          // ignore malformed SSE JSON
+        }
+        fetchAds();
+      };
       source.addEventListener('post:updated', handleEvent as EventListener);
       source.addEventListener('post:deleted', handleEvent as EventListener);
       source.addEventListener('post:published', () => fetchPost(true));
+      source.addEventListener('ads:updated', handleAdsUpdated as EventListener);
     }
 
     return () => {
@@ -199,22 +241,6 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
       source?.close();
     };
   }, [slug]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchAdsWithFallback()
-      .then((loadedAds) => {
-        if (!cancelled) {
-          setAds(loadedAds);
-        }
-      })
-      .catch(() => {
-        // ignore passive ad fetch errors
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const parsedContent = useMemo(
     () => (post ? parseSafeArticleContent(post.contentHtml) : { nodes: [], toc: [] }),
@@ -304,10 +330,10 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
         </a>
         <span aria-hidden="true">/</span>
         <a
-          href={toRouteHref(`/category/${encodeURIComponent(post.category)}`)}
+          href={toRouteHref(`/category/${categoryToSlug(post.category)}`)}
           onClick={(e) => {
             e.preventDefault();
-            onNavigate(`/category/${encodeURIComponent(post.category)}`);
+            onNavigate(`/category/${categoryToSlug(post.category)}`);
           }}
           className="text-blue-700 dark:text-blue-400 hover:underline"
         >
@@ -318,11 +344,30 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
       {/* Article Header */}
       <header className="max-w-3xl space-y-4">
         <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-          <span className="text-blue-700 dark:text-blue-400 font-semibold">{post.category}</span>
+          <a
+            href={toRouteHref(`/category/${categoryToSlug(post.category)}`)}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate(`/category/${categoryToSlug(post.category)}`);
+            }}
+            className="text-blue-700 dark:text-blue-400 font-semibold hover:underline"
+          >
+            {post.category}
+          </a>
           <span aria-hidden="true">·</span>
-          <time dateTime={post.publishedAt} className="tabular-nums">
-            {formatDate(post.publishedAt)}
-          </time>
+          <span>
+            Published{' '}
+            <time dateTime={post.publishedAt} className="tabular-nums">
+              {formatDate(post.publishedAt)}
+            </time>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            Last updated{' '}
+            <time dateTime={post.updatedAt} className="tabular-nums">
+              {formatDate(post.updatedAt)}
+            </time>
+          </span>
           <span aria-hidden="true">·</span>
           <span className="tabular-nums">{post.readingTimeMinutes} min read</span>
         </div>
@@ -462,7 +507,7 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
           {sidebarAds.length > 0 && (
             <div className="space-y-4 border-t border-zinc-200 dark:border-zinc-800 pt-6">
               {sidebarAds.map((ad) => (
-                <SponsoredAdUnit key={ad.id} ad={ad} variant="sidebar" />
+                <SponsoredAdUnit key={ad.id} ad={ad} variant="sidebar" onNavigate={onNavigate} />
               ))}
             </div>
           )}
@@ -472,7 +517,7 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
       {inlineAds.length > 0 && (
         <section aria-label="Partner Spotlight" className="space-y-4">
           {inlineAds.map((ad) => (
-            <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" />
+            <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" onNavigate={onNavigate} />
           ))}
         </section>
       )}

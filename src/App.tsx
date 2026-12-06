@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AdminPage } from './components/AdminPage';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Header } from './components/Header';
 import { HomePage } from './components/HomePage';
-import { LegalPages, type LegalPageKind } from './components/LegalPages';
+import type { LegalPageKind } from './components/LegalPages';
 import { PostPage } from './components/PostPage';
 import { getRouteFromWindow, isRelativeBase, toRouteHref, withBase } from './lib/paths';
+
+const AdminPage = lazy(() =>
+  import('./components/AdminPage').then((m) => ({ default: m.AdminPage }))
+);
+const LegalPages = lazy(() =>
+  import('./components/LegalPages').then((m) => ({ default: m.LegalPages }))
+);
 
 interface AdminWindow extends Window {
   __MRS_ADMIN_PATH__?: string;
@@ -201,13 +207,19 @@ export default function App() {
   const categoryMatch = pathname.match(/^\/category\/([^/]+)\/?$/i);
   const cleanPathname = pathname.replace(/\/+$/, '').toLowerCase();
   const legalKind: LegalPageKind | null =
-    cleanPathname === '/privacy'
-      ? 'privacy'
-      : cleanPathname === '/terms'
-        ? 'terms'
-        : cleanPathname === '/contact'
-          ? 'contact'
-          : null;
+    cleanPathname === '/about'
+      ? 'about'
+      : cleanPathname === '/disclosure'
+        ? 'disclosure'
+        : cleanPathname === '/guides'
+          ? 'guides'
+          : cleanPathname === '/privacy'
+            ? 'privacy'
+            : cleanPathname === '/terms'
+              ? 'terms'
+              : cleanPathname === '/contact'
+                ? 'contact'
+                : null;
 
   let decodedCategory = 'all';
   if (categoryMatch) {
@@ -229,9 +241,13 @@ export default function App() {
 
       <div className="flex-1">
         {isAdmin ? (
-          <AdminPage token={adminToken} onSetToken={setAdminToken} onNavigate={navigate} />
+          <Suspense fallback={<div className="mx-auto max-w-6xl px-4 py-12 text-sm text-zinc-500">Loading Admin Console...</div>}>
+            <AdminPage token={adminToken} onSetToken={setAdminToken} onNavigate={navigate} />
+          </Suspense>
         ) : legalKind ? (
-          <LegalPages kind={legalKind} onNavigate={navigate} />
+          <Suspense fallback={<div className="mx-auto max-w-4xl px-4 py-12 text-sm text-zinc-500">Loading page...</div>}>
+            <LegalPages kind={legalKind} onNavigate={navigate} />
+          </Suspense>
         ) : postMatch ? (
           <PostPage slug={postMatch[1].toLowerCase()} onNavigate={navigate} />
         ) : (
@@ -253,85 +269,45 @@ export default function App() {
               <p className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
                 Independent editorial coverage documenting verified software releases, live web platform capabilities, streaming channels, and technical guides as updates go live.
               </p>
+              <p className="text-xs">
+                <a
+                  href="https://mrxshahin.ai.studio"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-blue-700 dark:text-blue-400 hover:underline"
+                >
+                  Publisher Hub: mrxshahin.ai.studio
+                </a>
+              </p>
             </div>
 
             <nav aria-label="Footer sections" className="shrink-0 space-y-3 md:text-right">
               <h2 className="font-semibold uppercase tracking-wider text-xs text-zinc-900 dark:text-zinc-100">
-                Sections
+                Sections &amp; Trust
               </h2>
-              <ul className="flex flex-wrap items-center gap-x-6 gap-y-1.5 md:justify-end text-sm">
-                <li>
-                  <a
-                    href={toRouteHref('/')}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate('/');
-                    }}
-                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
-                  >
-                    Latest Dispatches
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={toRouteHref('/#labels')}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate('/#labels');
-                    }}
-                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
-                  >
-                    Topic Labels
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={toRouteHref('/#archive')}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate('/#archive');
-                    }}
-                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
-                  >
-                    Full Archive
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={toRouteHref('/privacy')}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate('/privacy');
-                    }}
-                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
-                  >
-                    Privacy Policy
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={toRouteHref('/terms')}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate('/terms');
-                    }}
-                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
-                  >
-                    Terms
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={toRouteHref('/contact')}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate('/contact');
-                    }}
-                    className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
-                  >
-                    Contact
-                  </a>
-                </li>
+              <ul className="flex flex-wrap items-center gap-x-5 gap-y-1.5 md:justify-end text-sm">
+                {[
+                  { path: '/', label: 'Latest Dispatches' },
+                  { path: '/about', label: 'About' },
+                  { path: '/guides', label: 'Guides Template' },
+                  { path: '/disclosure', label: 'Affiliate Disclosure' },
+                  { path: '/privacy', label: 'Privacy Policy' },
+                  { path: '/terms', label: 'Terms' },
+                  { path: '/contact', label: 'Contact' },
+                ].map((link) => (
+                  <li key={link.path}>
+                    <a
+                      href={toRouteHref(link.path)}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigate(link.path);
+                      }}
+                      className="inline-flex min-h-[36px] items-center rounded font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-500 transition-colors"
+                    >
+                      {link.label}
+                    </a>
+                  </li>
+                ))}
               </ul>
             </nav>
           </div>

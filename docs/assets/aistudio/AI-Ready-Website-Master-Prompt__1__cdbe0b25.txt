@@ -1,0 +1,172 @@
+AI-READY WEBSITE MASTER PROMPT FOR GOOGLE AI STUDIO
+Works for any category: shop, blog, directory, service business, portfolio, news, education.
+Fill in the [BRACKETS] in PART 1, then paste PART 1 and PART 2 together into Google AI Studio.
+If the project is large, paste PART 2 one phase at a time and test after each phase.
+
+======================================================================
+PART 1: SITE DETAILS (fill in)
+======================================================================
+
+Site name: [SITE NAME]
+Live URL: [https://your-site-url/]
+Site type: [online shop / affiliate store / blog / directory / service business / portfolio / other]
+What the site offers: [one or two sentences]
+Target audience and country: [for example, buyers in Bangladesh]
+Main categories or sections: [list them]
+Tech stack: [Vite + React + TypeScript / Next.js / plain HTML]
+Hosting: [GitHub Pages / Render / Netlify / other]
+Owner or business name to show publicly: [NAME]
+Public contact email to show: [EMAIL]
+Affiliate or ad links on the site: [yes / no]
+Tags I already use (analytics, site verification): [list them. Do not remove or change them]
+
+======================================================================
+PART 2: INSTRUCTIONS FOR AI STUDIO
+======================================================================
+
+GOAL
+Make this website easy for search engines and AI answer tools (Google AI Overviews,
+AI Mode, ChatGPT search, Bing Copilot, Perplexity, Claude) to find, read, trust and
+quote. Google says AI search features use the same core Search ranking and quality
+systems, so this is good SEO plus original, trustworthy content. Do NOT add
+llms.txt files, fake "AI-only" markup or hidden text. They are not needed.
+
+RULES (apply to every step)
+1. Read the whole project first. Tell me your plan before editing.
+2. Keep the current design, features, cart/search/theme switching and data working.
+3. Never remove my existing analytics or verification tags.
+4. Never invent facts: no fake reviews, ratings, prices, awards, testing, addresses,
+   phone numbers, statistics or customer numbers. Use my data, or leave a clearly
+   marked placeholder and tell me what to fill in.
+5. Every visible number (items, stores, categories) must be calculated from the
+   data at build time, never typed by hand.
+6. All structured data must describe content that is visible on the same page.
+7. The build, type-check and tests must pass after every phase.
+8. Work in phases. After each phase give me a short summary of what changed and
+   how I can verify it.
+
+----------------------------------------------------------------------
+PHASE 0: AUDIT (no edits)
+----------------------------------------------------------------------
+Report:
+a) Does the built HTML contain real headings, text and item names without
+   JavaScript, or only an empty root element?
+b) Does each category, item or article have its own URL?
+c) Is there a sitemap.xml and robots.txt? Do the title, description, canonical
+   and social image tags exist and use absolute URLs?
+d) Which numbers are hard-coded and do they disagree with each other?
+e) Which trust pages exist (About, Contact, Privacy, disclosure)?
+f) What are the largest files and the heaviest data loaded on the first page?
+Then list fixes in order of impact.
+
+----------------------------------------------------------------------
+PHASE 1: CONTENT READABLE WITHOUT JAVASCRIPT
+----------------------------------------------------------------------
+- Add build-time static pre-rendering so the built HTML contains real headings,
+  intro text, navigation links and item names. No server at runtime.
+- Do not put the entire dataset into one HTML file. Split by category or section.
+- Keep the interactive app working after the page loads.
+- If the hosting is GitHub Pages, make sure deep links work (add a 404 fallback
+  only where a real static page does not exist) and keep the base path correct.
+- Explain any old fallback script before removing it.
+
+----------------------------------------------------------------------
+PHASE 2: URLS, SITEMAP AND METADATA
+----------------------------------------------------------------------
+1. Give every category, and every item or article that has enough original
+   content, its own static page and clean URL. Use real <a href> links so
+   crawlers can follow them. Do not rely on button clicks or hash links.
+2. For each page add: a unique <title> (under about 60 characters), a unique
+   meta description (about 120 to 160 characters, written for humans), a
+   canonical URL, one H1, and logical H2/H3 headings.
+3. Generate sitemap.xml at build time with full URLs and last-modified dates.
+   Generate robots.txt that allows search and AI crawlers and links the sitemap.
+   Do not block OAI-SearchBot, Googlebot, Bingbot, PerplexityBot or ClaudeBot.
+   (Blocking training-only crawlers is my choice. Ask me before blocking any.)
+4. Make og:image, twitter:image, schema image and any search URLs absolute.
+   Add og:url and a 1200x630 social image.
+5. Write the homepage title and description so they describe everything the site
+   covers, not only one category.
+6. Keep meta robots allowing snippets (do not use nosnippet or tiny
+   max-snippet values), because snippets are what gets quoted.
+7. Add structured data (JSON-LD) that matches visible content:
+   - Organization and WebSite on the homepage
+   - BreadcrumbList on inner pages
+   - ItemList on category pages
+   - Product, Article, FAQPage or LocalBusiness only where the page really is that
+     type and every property is real
+   Do not add AggregateRating or Review unless real, visible reviews exist.
+8. Add a visible "Last updated" date on pages where prices, availability or
+   facts change. Generate it from real data.
+
+----------------------------------------------------------------------
+PHASE 3: TRUST AND ORIGINAL VALUE
+----------------------------------------------------------------------
+1. Create static pages, linked in the header or footer:
+   - About: who runs the site, why it exists, what makes it different
+   - Contact: a real contact method (use [EMAIL] from Part 1)
+   - Privacy Policy and Terms (plain language, accurate to what the site does)
+   - Affiliate or advertising disclosure, if Part 1 says yes
+2. If the site has affiliate or ad links: show a short disclosure near them and
+   use rel="sponsored noopener" on those links.
+3. On category and item pages, add original helpful content in clear sections:
+   - A direct 2 to 3 sentence answer or summary at the top
+   - Who it is for and how to choose
+   - A comparison table where useful
+   - A short FAQ using real customer questions
+   Leave marked placeholders like [ADD YOUR OWN EXPERIENCE HERE] for anything
+   that needs my real knowledge. Do not write fake first-hand experience.
+4. Add a Guides (or Blog or Resources) section with a reusable page template:
+   H1, direct answer, step-by-step or comparison sections, my own photos,
+   author name, published and updated dates. Create the template only, with
+   placeholders.
+5. Make the same facts (name, contact, counts, descriptions) identical
+   everywhere on the site.
+6. Add visible links to the site's real profiles (for example Facebook,
+   YouTube, LinkedIn) in the footer and in Organization "sameAs", only for
+   profiles I give you.
+
+----------------------------------------------------------------------
+PHASE 4: SPEED, ACCESSIBILITY AND CLEAN HTML
+----------------------------------------------------------------------
+- Lazy-load images below the fold. Give every image width, height and
+  descriptive alt text. Use modern formats (WebP/AVIF) where possible.
+- Split large data files so the first page loads only what it needs.
+- Use semantic HTML: header, nav, main, section, article, footer.
+- Make sure link text is descriptive (not "click here"), buttons have labels,
+  colors have enough contrast, and the page works on a phone.
+- Keep important text in HTML, not inside images.
+- Avoid layout shift and intrusive popups.
+
+----------------------------------------------------------------------
+PHASE 5: FINAL CHECKLIST (run and report pass or fail)
+----------------------------------------------------------------------
+[ ] Built HTML contains real text and item names without JavaScript
+[ ] Each category or content page has its own URL, title, description, canonical, H1
+[ ] sitemap.xml and robots.txt exist and use full URLs
+[ ] All social and schema image URLs are absolute
+[ ] Structured data matches visible content, with no fake ratings or reviews
+[ ] No hard-coded counts that disagree
+[ ] About, Contact, Privacy and disclosure pages exist and are linked
+[ ] Affiliate links use rel="sponsored noopener"
+[ ] My analytics and verification tags are still present
+[ ] Build, type-check and tests pass
+Then list everything I still have to do manually.
+
+======================================================================
+PART 3: WHAT YOU DO YOURSELF AFTER DEPLOYING
+======================================================================
+1. Open the live site, choose "View page source", and search for a real sentence
+   or item name. If you can find it, crawlers can read it.
+2. Add the site to Google Search Console and Bing Webmaster Tools. Submit
+   sitemap.xml. Use URL Inspection on your most important pages.
+3. Write your own content: honest guides, comparisons, buying tips, local
+   information and your own photos. This is the biggest factor, and the prompt
+   above can only create the structure for it.
+4. Build reputation outside your site: a Facebook page, YouTube videos,
+   helpful answers in communities, mentions from other sites. AI tools often
+   rely on what others say about you.
+5. Keep prices, stock and dates current, and update the "Last updated" date
+   only when something really changed.
+6. Check Search Console after a few weeks: indexed pages, queries and errors.
+   AI answers change often, so treat results as trends, not guarantees.

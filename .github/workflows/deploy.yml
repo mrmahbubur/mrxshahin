@@ -33,20 +33,70 @@ jobs:
       - name: Install dependencies
         run: npm install --include=dev
 
+      - name: Typecheck codebase
+        run: npm run lint
+
       - name: Setup GitHub Pages
         id: pages
         uses: actions/configure-pages@v5
 
       - name: Build frontend with dynamic Pages base path
         env:
+          NODE_ENV: production
           VITE_BASE_PATH: "${{ steps.pages.outputs.base_path }}/"
         run: npm run build
 
       - name: Export live articles, thumbnails, feeds, and ads into dist
         env:
+          NODE_ENV: production
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx tsx scripts/export-static.ts --out-dir=dist --seed-if-empty --site-url="${{ steps.pages.outputs.origin }}${{ steps.pages.outputs.base_path }}"
+
+      - name: Verify exported static bundle and active ads
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const required = [
+              "dist/index.html",
+              "dist/404.html",
+              "dist/og-cover.png",
+              "dist/about/index.html",
+              "dist/guides/index.html",
+              "dist/disclosure/index.html",
+              "dist/privacy/index.html",
+              "dist/terms/index.html",
+              "dist/contact/index.html",
+              "dist/rss.xml",
+              "dist/sitemap.xml",
+              "dist/robots.txt",
+              "dist/static-data/index.json",
+              "dist/static-data/posts.json",
+              "dist/static-data/ads.json",
+            ];
+            for (const file of required) {
+              if (!fs.existsSync(file) || fs.statSync(file).size === 0) {
+                throw new Error("Missing or empty required artifact: " + file);
+              }
+            }
+            const adsData = JSON.parse(fs.readFileSync("dist/static-data/ads.json", "utf8"));
+            if (!Array.isArray(adsData.ads) || adsData.ads.length === 0) {
+              throw new Error("dist/static-data/ads.json must contain active ads.");
+            }
+            const indexData = JSON.parse(fs.readFileSync("dist/static-data/index.json", "utf8"));
+            if (!Array.isArray(indexData.posts) || indexData.posts.length === 0) {
+              throw new Error("dist/static-data/index.json must contain published posts.");
+            }
+            const firstPostSlug = indexData.posts[0].slug;
+            if (!fs.existsSync("dist/post/" + firstPostSlug + "/index.html")) {
+              throw new Error("Missing pre-rendered article HTML: dist/post/" + firstPostSlug + "/index.html");
+            }
+            const homeHtml = fs.readFileSync("dist/index.html", "utf8");
+            if (!homeHtml.includes("<h1") || !homeHtml.includes("mitgo-verification")) {
+              throw new Error("dist/index.html missing pre-rendered H1 or mitgo-verification meta tag.");
+            }
+            console.log(`Verified static bundle: ${indexData.posts.length} posts, ${adsData.ads.length} ads.`);
+          '
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

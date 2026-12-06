@@ -66,6 +66,10 @@ export function ThumbnailImage({
       <img
         src={effectiveSrc}
         alt={alt}
+        width={1280}
+        height={720}
+        decoding="async"
+        fetchPriority={priority ? 'high' : 'auto'}
         referrerPolicy="no-referrer"
         loading={priority ? 'eager' : 'lazy'}
         onError={() => setFailed(true)}

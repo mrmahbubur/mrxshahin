@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { verifyAllActiveAds } from './adsService.ts';
 import {
   addLog,
   getAdminStats,
@@ -14,13 +15,12 @@ import {
   pruneOldLogs,
   setPostThumbnail,
   setSetting,
-  updateAdHealth,
   updatePost,
 } from './db.ts';
 import { getGeminiApiKey } from './env.ts';
 import { emitPublicPostPublished, emitPublicPostUpdated } from './events.ts';
 import { checkSingleSite, runMonitoringCycle, syncHubSitesOnly } from './monitor.ts';
-import { validateExternalUrl, validateSlug } from './security.ts';
+import { validateSlug } from './security.ts';
 import {
   countWords,
   estimateReadingTime,
@@ -547,34 +547,12 @@ export async function runAiMaintenanceAndControl(
       }
 
       if (evaluation.actions.includes('verify_ads') && adsToVerify.length > 0) {
-        let verifiedOk = 0;
-        for (const ad of adsToVerify) {
-          try {
-            validateExternalUrl(ad.targetUrl);
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 5000);
-            try {
-              const res = await fetch(ad.targetUrl, {
-                method: 'GET',
-                redirect: 'follow',
-                signal: controller.signal,
-                headers: {
-                  'User-Agent': 'Mozilla/5.0 (compatible; MRSAutoBlogBot/1.0)',
-                },
-              });
-              if (res.url) {
-                validateExternalUrl(res.url);
-              }
-              await updateAdHealth(ad.id, res.status < 500 ? 'ok' : 'error');
-              if (res.status < 500) verifiedOk++;
-            } finally {
-              clearTimeout(timer);
-            }
-          } catch {
-            await updateAdHealth(ad.id, 'error');
-          }
+        const adVerifyResult = await verifyAllActiveAds(false);
+        if (adVerifyResult.checked > 0) {
+          actionsExecuted.push(
+            `verified_ads(${adVerifyResult.verifiedOk}/${adVerifyResult.checked})`
+          );
         }
-        actionsExecuted.push(`verified_ads(${verifiedOk}/${adsToVerify.length})`);
       }
 
       if (evaluation.actions.includes('prune_logs')) {

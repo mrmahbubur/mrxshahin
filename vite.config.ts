@@ -27,7 +27,9 @@ export default defineConfig(() => {
           let next = html;
           if (base !== '/') {
             const cleanBase = base === './' ? './' : base;
-            next = next.replace('href="/rss.xml"', `href="${cleanBase}rss.xml"`);
+            next = next
+              .replace('href="/rss.xml"', `href="${cleanBase}rss.xml"`)
+              .replaceAll('content="/og-cover.png"', `content="${cleanBase}og-cover.png"`);
           }
           return next;
         },

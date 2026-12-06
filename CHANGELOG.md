@@ -2,6 +2,19 @@
 
 All notable updates to M R S Auto Blog are recorded in this file.
 
+## 2026-12-06 — Live Run-Mode Ads, Admin Controls & Action Verification
+
+- **Real-Time Run-Mode Affiliate Ads**:
+  - Added `server/adsService.ts` for concurrent, SSRF-validated affiliate URL verification (`verifySingleAdRecord`, `verifyAdById`, `verifyAllActiveAds`) and live `ads:updated` SSE broadcasts via `/api/posts/stream`.
+  - Updated server startup, `POST /api/admin/ads`, `PATCH /api/admin/ads/:id`, `DELETE /api/admin/ads/:id`, `POST /api/admin/ads/verify`, and `POST /api/admin/ads/:id/verify` to verify active links immediately and push updates to connected clients.
+  - Updated `HomePage`, `PostPage`, `AdminPage`, and `src/lib/paths.ts` to sync active ads over SSE in real time and preserve run-mode impression/click tracking across transient restarts.
+  - Removed the legacy `test` runtime environment branch in `server/env.ts` so runtime detection relies strictly on production vs. development state.
+- **Admin Ad Console Enhancements**:
+  - Added Ad Performance KPI summary (Active Placements, Link Health, Total Impressions, Total Clicks, Aggregate CTR), "Verify All Links", per-ad "Verify", and a full Edit Advertisement modal.
+- **Static Export & GitHub Actions**:
+  - Updated `scripts/export-static.ts` to verify active ad destinations during export and preserve fallback `ads.json` data when CI runners have empty state.
+  - Updated `.github/workflows/deploy.yml` to typecheck (`npm run lint`) and verify `dist/static-data/ads.json`, `dist/static-data/posts.json`, feeds, and SPA fallback artifacts before publishing.
+
 ## 2026-11-29 — Security Hardening, Validation & Legal Pages
 
 - **HTTP Security & Transport Hardening**:

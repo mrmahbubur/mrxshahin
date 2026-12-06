@@ -18,6 +18,9 @@ const RESERVED_ROUTE_PREFIXES = [
   '/api',
   '/post',
   '/category',
+  '/about',
+  '/guides',
+  '/disclosure',
   '/privacy',
   '/terms',
   '/contact',
@@ -82,7 +85,7 @@ export function resolveRuntimeEnvironment(): RuntimeEnvironment {
   let isProd: boolean;
   if (nodeEnv === 'production') {
     isProd = true;
-  } else if (nodeEnv === 'development' || nodeEnv === 'test') {
+  } else if (nodeEnv === 'development') {
     isProd = false;
   } else {
     isProd = isRender || (hasBuiltDist && !isTsxRuntime);

@@ -89,6 +89,15 @@ export function escapeHtmlText(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export function categoryToSlug(category: string): string {
+  const slug = category
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'general';
+}
+
 export function extractPlainText(html: string): string {
   const $ = cheerio.load(html);
   return normalizeSpaces($.text());

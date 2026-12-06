@@ -1,21 +1,59 @@
-import { ArrowLeft, CheckCircle2, ExternalLink, FileText, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, ExternalLink, FileText, Info, Mail, Megaphone, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { isStaticMode, toRouteHref, withBase } from '../lib/paths';
+import {
+  categoryToSlug,
+  fetchAdsWithFallback,
+  fetchPostsWithFallback,
+  isStaticMode,
+  toRouteHref,
+  withBase,
+} from '../lib/paths';
+import type { CategoryCount, PublicAd } from '../types';
+import { SponsoredAdUnit } from './SponsoredAdUnit';
 
-export type LegalPageKind = 'privacy' | 'terms' | 'contact';
+export type LegalPageKind = 'about' | 'privacy' | 'terms' | 'disclosure' | 'contact' | 'guides';
 
 interface LegalPageProps {
   kind: LegalPageKind;
   onNavigate: (path: string) => void;
 }
 
+interface ArchiveStatsState {
+  totalPosts: number;
+  categories: CategoryCount[];
+  ads: PublicAd[];
+  lastUpdatedIso: string;
+}
+
 const PAGE_TITLES: Record<LegalPageKind, string> = {
+  about: 'About Us – M R S Auto Blog',
   privacy: 'Privacy Policy – M R S Auto Blog',
   terms: 'Terms of Service – M R S Auto Blog',
+  disclosure: 'Affiliate Disclosure – M R S Auto Blog',
   contact: 'Contact – M R S Auto Blog',
+  guides: 'Guides Template – M R S Auto Blog',
 };
 
+function formatDisplayDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString('en-US', {
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return iso;
+  }
+}
+
 export function LegalPages({ kind, onNavigate }: LegalPageProps) {
+  const [stats, setStats] = useState<ArchiveStatsState>({
+    totalPosts: 0,
+    categories: [],
+    ads: [],
+    lastUpdatedIso: new Date().toISOString(),
+  });
+
   useEffect(() => {
     const previousTitle = document.title;
     document.title = PAGE_TITLES[kind];
@@ -23,6 +61,39 @@ export function LegalPages({ kind, onNavigate }: LegalPageProps) {
       document.title = previousTitle;
     };
   }, [kind]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      fetchPostsWithFallback({ page: 1, limit: 1 }),
+      fetchAdsWithFallback(),
+    ])
+      .then(([postsData, adsData]) => {
+        if (cancelled) return;
+        const latestDate = postsData.posts[0]?.updatedAt || postsData.posts[0]?.publishedAt || new Date().toISOString();
+        setStats({
+          totalPosts: postsData.total,
+          categories: postsData.categories || [],
+          ads: adsData,
+          lastUpdatedIso: latestDate,
+        });
+      })
+      .catch(() => {
+        // leave default fallback stats silently
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const navItems: Array<{ kind: LegalPageKind; path: string; label: string }> = [
+    { kind: 'about', path: '/about', label: 'About' },
+    { kind: 'guides', path: '/guides', label: 'Guides Template' },
+    { kind: 'disclosure', path: '/disclosure', label: 'Affiliate Disclosure' },
+    { kind: 'privacy', path: '/privacy', label: 'Privacy Policy' },
+    { kind: 'terms', path: '/terms', label: 'Terms' },
+    { kind: 'contact', path: '/contact', label: 'Contact' },
+  ];
 
   return (
     <main className="mx-auto max-w-4xl px-4 sm:px-6 py-10 sm:py-14">
@@ -39,63 +110,310 @@ export function LegalPages({ kind, onNavigate }: LegalPageProps) {
           Back to Latest Dispatches
         </a>
 
-        <nav aria-label="Legal and contact pages" className="flex flex-wrap items-center gap-4 text-xs font-medium">
-          <a
-            href={toRouteHref('/privacy')}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('/privacy');
-            }}
-            aria-current={kind === 'privacy' ? 'page' : undefined}
-            className={`transition-colors ${
-              kind === 'privacy'
-                ? 'text-zinc-950 dark:text-white underline underline-offset-4 decoration-blue-600'
-                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            Privacy Policy
-          </a>
-          <a
-            href={toRouteHref('/terms')}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('/terms');
-            }}
-            aria-current={kind === 'terms' ? 'page' : undefined}
-            className={`transition-colors ${
-              kind === 'terms'
-                ? 'text-zinc-950 dark:text-white underline underline-offset-4 decoration-blue-600'
-                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            Terms of Service
-          </a>
-          <a
-            href={toRouteHref('/contact')}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('/contact');
-            }}
-            aria-current={kind === 'contact' ? 'page' : undefined}
-            className={`transition-colors ${
-              kind === 'contact'
-                ? 'text-zinc-950 dark:text-white underline underline-offset-4 decoration-blue-600'
-                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            Contact
-          </a>
+        <nav aria-label="Trust and editorial pages" className="flex flex-wrap items-center gap-4 text-xs font-medium">
+          {navItems.map((item) => (
+            <a
+              key={item.kind}
+              href={toRouteHref(item.path)}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate(item.path);
+              }}
+              aria-current={kind === item.kind ? 'page' : undefined}
+              className={`transition-colors ${
+                kind === item.kind
+                  ? 'text-zinc-950 dark:text-white underline underline-offset-4 decoration-blue-600'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              {item.label}
+            </a>
+          ))}
         </nav>
       </div>
 
-      {kind === 'privacy' && <PrivacyPolicyContent onNavigate={onNavigate} />}
-      {kind === 'terms' && <TermsOfServiceContent onNavigate={onNavigate} />}
+      {kind === 'about' && <AboutPageContent stats={stats} onNavigate={onNavigate} />}
+      {kind === 'disclosure' && <DisclosurePageContent stats={stats} onNavigate={onNavigate} />}
+      {kind === 'guides' && <GuidesTemplateContent onNavigate={onNavigate} />}
+      {kind === 'privacy' && <PrivacyPolicyContent lastUpdatedIso={stats.lastUpdatedIso} onNavigate={onNavigate} />}
+      {kind === 'terms' && <TermsOfServiceContent lastUpdatedIso={stats.lastUpdatedIso} onNavigate={onNavigate} />}
       {kind === 'contact' && <ContactPageContent />}
     </main>
   );
 }
 
-function PrivacyPolicyContent({ onNavigate }: { onNavigate: (path: string) => void }) {
+function AboutPageContent({
+  stats,
+  onNavigate,
+}: {
+  stats: ArchiveStatsState;
+  onNavigate: (path: string) => void;
+}) {
+  return (
+    <article className="space-y-8 text-zinc-700 dark:text-zinc-300 leading-relaxed">
+      <header className="space-y-3">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+          <Info className="h-4 w-4" />
+          About This Publication
+        </div>
+        <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
+          About M R S Auto Blog
+        </h1>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          Last updated:{' '}
+          <time dateTime={stats.lastUpdatedIso}>{formatDisplayDate(stats.lastUpdatedIso)}</time>
+        </p>
+      </header>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          1. Who Runs M R S Auto Blog &amp; Why It Exists
+        </h2>
+        <p>
+          M R S Auto Blog is an independent editorial publication connected to the{' '}
+          <a
+            href="https://mrxshahin.ai.studio"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-blue-700 dark:text-blue-400 underline underline-offset-2"
+          >
+            M R S project hub (mrxshahin.ai.studio)
+          </a>
+          . It monitors public web releases, RSS/Atom feeds, sitemaps, and repository updates to publish concise, source-linked dispatches on software launches, AI tools, apps, streaming channels, and guides.
+        </p>
+        {stats.totalPosts > 0 && (
+          <p>
+            The live archive currently indexes{' '}
+            <strong className="font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+              {stats.totalPosts}
+            </strong>{' '}
+            published {stats.totalPosts === 1 ? 'dispatch' : 'dispatches'} across{' '}
+            <strong className="font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+              {stats.categories.length}
+            </strong>{' '}
+            topic categories, calculated directly from the database.
+          </p>
+        )}
+      </section>
+
+      {stats.categories.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+            2. Topics Covered
+          </h2>
+          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+            {stats.categories.map((cat) => (
+              <li
+                key={cat.category}
+                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] px-4 py-3 flex items-center justify-between"
+              >
+                <a
+                  href={toRouteHref(`/category/${categoryToSlug(cat.category)}`)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate(`/category/${categoryToSlug(cat.category)}`);
+                  }}
+                  className="font-medium text-blue-700 dark:text-blue-400 hover:underline"
+                >
+                  {cat.category}
+                </a>
+                <span className="font-mono text-xs text-zinc-500 tabular-nums">
+                  {cat.count} {cat.count === 1 ? 'post' : 'posts'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          3. Grounded Source Verification &amp; Transparency
+        </h2>
+        <p>
+          Every dispatch cites the live website or repository snapshot it summarizes. We do not publish fabricated customer counts, invented product reviews, or unverified star ratings. Partner placements and monetization rules are documented on our{' '}
+          <a
+            href={toRouteHref('/disclosure')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/disclosure');
+            }}
+            className="text-blue-700 dark:text-blue-400 underline underline-offset-2"
+          >
+            Affiliate &amp; Advertising Disclosure
+          </a>{' '}
+          page.
+        </p>
+        <div className="rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131822] p-4 text-xs text-zinc-600 dark:text-zinc-400">
+          [ADD YOUR OWN EXPERIENCE HERE: Add your publisher biography, editorial workflow notes, or direct contact email if you want readers and search engines to see additional background.]
+        </div>
+      </section>
+    </article>
+  );
+}
+
+function DisclosurePageContent({
+  stats,
+  onNavigate,
+}: {
+  stats: ArchiveStatsState;
+  onNavigate: (path: string) => void;
+}) {
+  return (
+    <article className="space-y-8 text-zinc-700 dark:text-zinc-300 leading-relaxed">
+      <header className="space-y-3">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+          <Megaphone className="h-4 w-4" />
+          Advertising &amp; Partner Links
+        </div>
+        <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
+          Affiliate &amp; Advertising Disclosure
+        </h1>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          Last updated:{' '}
+          <time dateTime={stats.lastUpdatedIso}>{formatDisplayDate(stats.lastUpdatedIso)}</time>
+        </p>
+      </header>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          1. Affiliate Partnerships
+        </h2>
+        <p>
+          M R S Auto Blog includes clearly labeled sponsored recommendations and affiliate partner links alongside editorial dispatches. When you click an affiliate link and complete a qualifying purchase or action on a partner website, M R S Auto Blog may earn an affiliate commission at no extra cost to you.
+        </p>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          2. Link Labeling &amp; Editorial Independence
+        </h2>
+        <ul className="list-disc pl-6 space-y-2">
+          <li>
+            <strong>Explicit Disclosure:</strong> Every partner card displays a visible <em>Sponsored</em> label and a direct link back to this disclosure.
+          </li>
+          <li>
+            <strong>Crawler &amp; Security Attributes:</strong> All outbound affiliate and partner links use{' '}
+            <code className="font-mono text-xs">rel=&quot;sponsored noopener noreferrer&quot;</code>.
+          </li>
+          <li>
+            <strong>Editorial Separation:</strong> Monitored website dispatches are generated from observable source updates and are not paid placements unless explicitly marked.
+          </li>
+        </ul>
+      </section>
+
+      {stats.ads.length > 0 && (
+        <section className="space-y-4">
+          <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+            3. Active Partner Placements ({stats.ads.length})
+          </h2>
+          <div className="space-y-4">
+            {stats.ads.map((ad) => (
+              <SponsoredAdUnit key={ad.id} ad={ad} variant="inline" onNavigate={onNavigate} />
+            ))}
+          </div>
+        </section>
+      )}
+    </article>
+  );
+}
+
+function GuidesTemplateContent({ onNavigate }: { onNavigate: (path: string) => void }) {
+  return (
+    <article className="space-y-8 text-zinc-700 dark:text-zinc-300 leading-relaxed">
+      <header className="space-y-3 border-b border-zinc-200 dark:border-zinc-800 pb-6">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+          <BookOpen className="h-4 w-4" />
+          Reusable Guides Page Template
+        </div>
+        <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
+          [GUIDE TITLE: Clear How-To or Honest Comparison]
+        </h1>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          Author: <strong className="text-zinc-700 dark:text-zinc-200">[AUTHOR NAME]</strong> · Published:{' '}
+          <span>[YYYY-MM-DD]</span> · Last updated: <span>[YYYY-MM-DD]</span>
+        </p>
+      </header>
+
+      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-5 space-y-2">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          Direct Answer
+        </h2>
+        <p className="text-sm">
+          [DIRECT 2 TO 3 SENTENCE ANSWER EXPLAINING WHO THIS GUIDE IS FOR AND THE MAIN TAKEAWAY.]
+        </p>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          Step-by-Step Walkthrough
+        </h2>
+        <ol className="list-decimal pl-6 space-y-2 text-sm">
+          <li>[STEP 1: Describe the exact first action using real tool or product names.]</li>
+          <li>[STEP 2: Add your own verified screenshot or photo with explicit width, height, and descriptive alt text.]</li>
+          <li>[STEP 3: Explain how to verify the outcome and link to official documentation.]</li>
+        </ol>
+        <div className="rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 p-4 text-xs text-zinc-500 dark:text-zinc-400">
+          [ADD YOUR OWN EXPERIENCE HERE: Insert hands-on notes, real measurements, or local caveats without inventing claims.]
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-100">
+          Comparison Table Template
+        </h2>
+        <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822]">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
+              <tr>
+                <th className="px-4 py-3 font-semibold">Option</th>
+                <th className="px-4 py-3 font-semibold">Best For</th>
+                <th className="px-4 py-3 font-semibold">Key Requirement / Spec</th>
+                <th className="px-4 py-3 font-semibold">Source Link</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+              <tr>
+                <td className="px-4 py-3 font-medium">[OPTION A NAME]</td>
+                <td className="px-4 py-3">[REAL USE CASE]</td>
+                <td className="px-4 py-3">[VERIFIED SPEC OR PRICE]</td>
+                <td className="px-4 py-3">[OFFICIAL URL]</td>
+              </tr>
+              <tr>
+                <td className="px-4 py-3 font-medium">[OPTION B NAME]</td>
+                <td className="px-4 py-3">[REAL USE CASE]</td>
+                <td className="px-4 py-3">[VERIFIED SPEC OR PRICE]</td>
+                <td className="px-4 py-3">[OFFICIAL URL]</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p className="text-xs text-zinc-500">
+          Looking for live published guides? Browse the{' '}
+          <a
+            href={toRouteHref('/category/blogs-and-guides')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/category/blogs-and-guides');
+            }}
+            className="text-blue-700 dark:text-blue-400 underline"
+          >
+            Blogs &amp; Guides archive
+          </a>
+          .
+        </p>
+      </section>
+    </article>
+  );
+}
+
+function PrivacyPolicyContent({
+  lastUpdatedIso,
+  onNavigate,
+}: {
+  lastUpdatedIso: string;
+  onNavigate: (path: string) => void;
+}) {
   return (
     <article className="space-y-8 text-zinc-700 dark:text-zinc-300 leading-relaxed">
       <header className="space-y-3">
@@ -107,7 +425,7 @@ function PrivacyPolicyContent({ onNavigate }: { onNavigate: (path: string) => vo
           Privacy Policy
         </h1>
         <p className="text-sm text-zinc-500 dark:text-zinc-400">
-          Last updated: November 29, 2026
+          Last updated: <time dateTime={lastUpdatedIso}>{formatDisplayDate(lastUpdatedIso)}</time>
         </p>
       </header>
 
@@ -153,7 +471,18 @@ function PrivacyPolicyContent({ onNavigate }: { onNavigate: (path: string) => vo
           3. Affiliate &amp; Outbound Links
         </h2>
         <p>
-          Dispatches and clearly labeled partner placements link to external websites and partner platforms. Clicking an outbound link leaves M R S Auto Blog, and any interactions on third-party sites are governed by their respective privacy policies. Aggregate, non-identifying impression and click counters may be recorded for active partner placements.
+          Dispatches and clearly labeled partner placements link to external websites and partner platforms (see our{' '}
+          <a
+            href={toRouteHref('/disclosure')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/disclosure');
+            }}
+            className="text-blue-700 dark:text-blue-400 underline underline-offset-2"
+          >
+            Affiliate Disclosure
+          </a>
+          ). Clicking an outbound link leaves M R S Auto Blog, and any interactions on third-party sites are governed by their respective privacy policies. Aggregate, non-identifying impression and click counters may be recorded for active partner placements.
         </p>
       </section>
 
@@ -180,7 +509,13 @@ function PrivacyPolicyContent({ onNavigate }: { onNavigate: (path: string) => vo
   );
 }
 
-function TermsOfServiceContent({ onNavigate }: { onNavigate: (path: string) => void }) {
+function TermsOfServiceContent({
+  lastUpdatedIso,
+  onNavigate,
+}: {
+  lastUpdatedIso: string;
+  onNavigate: (path: string) => void;
+}) {
   return (
     <article className="space-y-8 text-zinc-700 dark:text-zinc-300 leading-relaxed">
       <header className="space-y-3">
@@ -192,7 +527,7 @@ function TermsOfServiceContent({ onNavigate }: { onNavigate: (path: string) => v
           Terms of Service
         </h1>
         <p className="text-sm text-zinc-500 dark:text-zinc-400">
-          Last updated: November 29, 2026
+          Last updated: <time dateTime={lastUpdatedIso}>{formatDisplayDate(lastUpdatedIso)}</time>
         </p>
       </header>
 
@@ -210,7 +545,18 @@ function TermsOfServiceContent({ onNavigate }: { onNavigate: (path: string) => v
           2. Affiliate &amp; Partner Disclosures
         </h2>
         <p>
-          Certain placements on M R S Auto Blog are marked as partner offers or sponsored links. Clicking these links may support the publication through affiliate commissions at no additional cost to readers. Editorial coverage remains grounded in observable product capabilities and verified updates.
+          Certain placements on M R S Auto Blog are marked as partner offers or sponsored links (detailed on our{' '}
+          <a
+            href={toRouteHref('/disclosure')}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/disclosure');
+            }}
+            className="text-blue-700 dark:text-blue-400 underline underline-offset-2"
+          >
+            Affiliate Disclosure
+          </a>
+          ). Clicking these links may support the publication through affiliate commissions at no additional cost to readers. Editorial coverage remains grounded in observable product capabilities and verified updates.
         </p>
       </section>
 
@@ -448,6 +794,9 @@ function ContactPageContent() {
               mrxshahin.ai.studio
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              [ADD PUBLIC CONTACT EMAIL HERE IF USING DIRECT MAILTO]
+            </p>
           </div>
 
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-6 space-y-2 text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">

@@ -2,93 +2,163 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://mrs-auto-blog.github.io/</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
     <changefreq>hourly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
+    <loc>https://mrs-auto-blog.github.io/about</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/guides</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/disclosure</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+  <url>
     <loc>https://mrs-auto-blog.github.io/privacy</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.4</priority>
   </url>
   <url>
     <loc>https://mrs-auto-blog.github.io/terms</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.4</priority>
   </url>
   <url>
     <loc>https://mrs-auto-blog.github.io/contact</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
+    <loc>https://mrs-auto-blog.github.io/category/ai-and-new-features</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/category/apps-and-software</loc>
+    <lastmod>2026-12-06T11:45:43.366Z</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/category/blogs-and-guides</loc>
+    <lastmod>2026-12-06T11:45:38.040Z</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/category/services-and-platforms</loc>
+    <lastmod>2026-12-06T11:45:38.886Z</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/category/shop-and-community</loc>
+    <lastmod>2026-12-06T11:45:47.965Z</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/category/channels-and-streaming</loc>
+    <lastmod>2026-12-06T11:45:12.423Z</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/camellia-ai-enhances-user-experience-with-new-conversation-management</loc>
+    <lastmod>2026-12-06T11:52:40.512Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/camellia-ai-free-multi-provider-assistant-of-mrs</loc>
+    <lastmod>2026-12-06T11:50:43.951Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/camellia-ai-launches-multi-provider-assistant-with-voice</loc>
+    <lastmod>2026-12-06T11:45:54.015Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/mrs-charity-foundation-social-impact</loc>
+    <lastmod>2026-12-06T11:45:47.965Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/discover-camellia-shop-curated-tech-lifestyle</loc>
+    <lastmod>2026-12-06T11:45:44.833Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/private-cn-secure-encrypted-communication</loc>
+    <lastmod>2026-12-06T11:45:43.366Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/exploring-the-mrs-app-store</loc>
+    <lastmod>2026-12-06T11:45:42.248Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/mrs-all-services-automation-digital-solutions</loc>
+    <lastmod>2026-12-06T11:45:38.886Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mrs-auto-blog.github.io/post/exploring-sustainable-architectural-solutions-at-mrxshahin</loc>
+    <lastmod>2026-12-06T11:45:38.040Z</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://mrs-auto-blog.github.io/post/mrs-portfolio-it-support-digital-concierge</loc>
-    <lastmod>2026-11-29T14:48:52.331Z</lastmod>
+    <lastmod>2026-12-06T11:45:35.684Z</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://mrs-auto-blog.github.io/post/camellia-ai-spotlight</loc>
-    <lastmod>2026-11-29T14:48:50.244Z</lastmod>
+    <loc>https://mrs-auto-blog.github.io/post/exploring-mrs-iptv-android-tv-apk</loc>
+    <lastmod>2026-12-06T11:45:29.773Z</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://mrs-auto-blog.github.io/post/charity-project-spotlight</loc>
-    <lastmod>2026-11-29T14:48:49.371Z</lastmod>
+    <loc>https://mrs-auto-blog.github.io/post/mrx-shahin-tech-troubleshooting-guides</loc>
+    <lastmod>2026-12-06T11:45:20.079Z</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://mrs-auto-blog.github.io/post/private-c-n-spotlight</loc>
-    <lastmod>2026-11-29T14:48:47.278Z</lastmod>
+    <loc>https://mrs-auto-blog.github.io/post/exploring-the-mrs-digital-operations-hub</loc>
+    <lastmod>2026-12-06T11:45:19.342Z</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://mrs-auto-blog.github.io/post/camellia-shop-spotlight</loc>
-    <lastmod>2026-11-29T14:48:46.862Z</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://mrs-auto-blog.github.io/post/apps-store-spotlight</loc>
-    <lastmod>2026-11-29T14:48:44.632Z</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://mrs-auto-blog.github.io/post/all-services-spotlight</loc>
-    <lastmod>2026-11-29T14:48:41.944Z</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://mrs-auto-blog.github.io/post/mrxshahin-spotlight</loc>
-    <lastmod>2026-11-29T14:48:41.771Z</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://mrs-auto-blog.github.io/post/mrs-iptv-android-tv-apk-spotlight</loc>
-    <lastmod>2026-11-29T14:48:40.606Z</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://mrs-auto-blog.github.io/post/iptv-web-spotlight</loc>
-    <lastmod>2026-11-29T14:48:39.225Z</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://mrs-auto-blog.github.io/post/blogger-tech-blog-practical-windows-android-wifi-fixes</loc>
-    <lastmod>2026-11-29T14:48:36.000Z</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://mrs-auto-blog.github.io/post/exploring-cloud-mrs-hub-remote-it-support-digital-ops</loc>
-    <lastmod>2026-11-29T14:48:33.472Z</lastmod>
+    <loc>https://mrs-auto-blog.github.io/post/mrs-iptv-live-sports-streaming-iptv-web</loc>
+    <lastmod>2026-12-06T11:45:12.423Z</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>

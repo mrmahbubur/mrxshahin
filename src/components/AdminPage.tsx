@@ -89,6 +89,19 @@ export function AdminPage({ token, onSetToken, onNavigate }: AdminPageProps) {
   const [editStatus, setEditStatus] = useState<'published' | 'draft'>('published');
   const [editHtml, setEditHtml] = useState('');
 
+  // Ad Editor Modal State
+  const [editingAd, setEditingAd] = useState<AdminAd | null>(null);
+  const [editAdSlot, setEditAdSlot] = useState<AdSlot>('inline');
+  const [editAdAdvertiser, setEditAdAdvertiser] = useState('');
+  const [editAdDomain, setEditAdDomain] = useState('');
+  const [editAdCategory, setEditAdCategory] = useState('');
+  const [editAdHeadline, setEditAdHeadline] = useState('');
+  const [editAdDescription, setEditAdDescription] = useState('');
+  const [editAdCta, setEditAdCta] = useState('');
+  const [editAdUrl, setEditAdUrl] = useState('');
+  const [editAdSortOrder, setEditAdSortOrder] = useState(0);
+  const [editAdActive, setEditAdActive] = useState(true);
+
   useEffect(() => {
     document.title = 'Admin Console – M R S Auto Blog';
     let meta = document.querySelector('meta[name="robots"]') as HTMLMetaElement | null;
@@ -194,6 +207,7 @@ export function AdminPage({ token, onSetToken, onNavigate }: AdminPageProps) {
       source.addEventListener('post:published', refreshSilent);
       source.addEventListener('post:updated', refreshSilent);
       source.addEventListener('post:deleted', refreshSilent);
+      source.addEventListener('ads:updated', refreshSilent);
     }
 
     const pollTimer = setInterval(() => {
@@ -440,6 +454,74 @@ export function AdminPage({ token, onSetToken, onNavigate }: AdminPageProps) {
       setActionMsg('Post changes saved.');
     });
   };
+
+  const openAdEditor = (ad: AdminAd) => {
+    setEditingAd(ad);
+    setEditAdSlot(ad.slot);
+    setEditAdAdvertiser(ad.advertiserName);
+    setEditAdDomain(ad.displayDomain);
+    setEditAdCategory(ad.categoryLabel);
+    setEditAdHeadline(ad.headline);
+    setEditAdDescription(ad.description);
+    setEditAdCta(ad.ctaLabel);
+    setEditAdUrl(ad.targetUrl);
+    setEditAdSortOrder(ad.sortOrder);
+    setEditAdActive(ad.active);
+  };
+
+  const handleSaveAdEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAd) return;
+    await runAdminAction(`save-ad-${editingAd.id}`, async () => {
+      const res = await fetch(`/api/admin/ads/${editingAd.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          slot: editAdSlot,
+          advertiserName: editAdAdvertiser.trim(),
+          displayDomain: editAdDomain.trim(),
+          categoryLabel: editAdCategory.trim(),
+          headline: editAdHeadline.trim(),
+          description: editAdDescription.trim(),
+          ctaLabel: editAdCta.trim(),
+          targetUrl: editAdUrl.trim(),
+          sortOrder: Number.isFinite(editAdSortOrder) ? editAdSortOrder : 0,
+          active: editAdActive,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Failed to update advertisement');
+      setEditingAd(null);
+      setActionMsg('Advertisement updated and verified.');
+    });
+  };
+
+  const handleVerifyAllAds = () =>
+    runAdminAction('verify-all-ads', async () => {
+      const res = await fetch('/api/admin/ads/verify', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json()) as {
+        checked?: number;
+        verifiedOk?: number;
+        errors?: number;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Failed to verify advertisements');
+      if ((data.checked ?? 0) === 0) {
+        setActionMsg('No active advertisements to verify.');
+      } else {
+        setActionMsg(
+          `Verified ${data.verifiedOk ?? 0}/${data.checked ?? 0} active ad link(s)${
+            data.errors ? ` (${data.errors} failed)` : ''
+          }.`
+        );
+      }
+    });
 
   // ---------------- Login / First-Run Bootstrap Gate ----------------
 
@@ -1138,228 +1220,323 @@ export function AdminPage({ token, onSetToken, onNavigate }: AdminPageProps) {
       )}
 
       {/* Tab 3: Affiliate Advertisements */}
-      {tab === 'ads' && (
-        <section className="space-y-6">
-          <form
-            onSubmit={handleAddAd}
-            className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-5 space-y-4"
-          >
-            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Add Affiliate Advertisement
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-              <select
-                value={newAdSlot}
-                onChange={(e) => setNewAdSlot(e.target.value === 'sidebar' ? 'sidebar' : 'inline')}
-                aria-label="Placement Slot"
-                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
-              >
-                <option value="inline">Inline Stream Slot</option>
-                <option value="sidebar">Sidebar Slot</option>
-              </select>
-              <input
-                type="text"
-                required
-                placeholder="Advertiser Name (e.g. Alibaba.com)"
-                value={newAdAdvertiser}
-                onChange={(e) => setNewAdAdvertiser(e.target.value)}
-                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
-              />
-              <input
-                type="text"
-                placeholder="Display Domain (e.g. alibaba.com)"
-                value={newAdDomain}
-                onChange={(e) => setNewAdDomain(e.target.value)}
-                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
-              />
-              <input
-                type="text"
-                placeholder="Category Label"
-                value={newAdCategory}
-                onChange={(e) => setNewAdCategory(e.target.value)}
-                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
-              />
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <input
-                type="text"
-                required
-                placeholder="Editorial Headline"
-                value={newAdHeadline}
-                onChange={(e) => setNewAdHeadline(e.target.value)}
-                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
-              />
-              <input
-                type="url"
-                required
-                placeholder="https://rzekl.com/..."
-                value={newAdUrl}
-                onChange={(e) => setNewAdUrl(e.target.value)}
-                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs font-mono text-zinc-900 dark:text-zinc-100"
-              />
-              <input
-                type="text"
-                placeholder="CTA Label (e.g. Explore Deals)"
-                value={newAdCta}
-                onChange={(e) => setNewAdCta(e.target.value)}
-                className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
-              />
-            </div>
-            <input
-              type="text"
-              placeholder="Concise description"
-              value={newAdDescription}
-              onChange={(e) => setNewAdDescription(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
-            />
-            <div>
-              <button
-                type="submit"
-                disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 px-4 py-2 text-xs font-medium text-white dark:text-zinc-900 hover:bg-zinc-800 dark:hover:bg-zinc-200 whitespace-nowrap shrink-0"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Add Advertisement</span>
-              </button>
-            </div>
-          </form>
+      {tab === 'ads' && (() => {
+        const activeAdsCount = ads.filter((a) => a.active).length;
+        const verifiedAdsCount = ads.filter((a) => a.active && a.lastStatus === 'ok').length;
+        const errorAdsCount = ads.filter((a) => a.active && a.lastStatus === 'error').length;
+        const totalImpressions = ads.reduce((sum, a) => sum + a.impressions, 0);
+        const totalClicks = ads.reduce((sum, a) => sum + a.clicks, 0);
+        const aggregateCtr =
+          totalImpressions > 0 ? ((totalClicks / totalImpressions) * 100).toFixed(1) : '0.0';
 
-          <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822]">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Advertiser &amp; Headline</th>
-                  <th className="px-4 py-3 font-medium">Slot</th>
-                  <th className="px-4 py-3 font-medium">Link Health</th>
-                  <th className="px-4 py-3 font-medium text-right">Impressions</th>
-                  <th className="px-4 py-3 font-medium text-right">Clicks</th>
-                  <th className="px-4 py-3 font-medium text-right">CTR</th>
-                  <th className="px-4 py-3 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                {ads.map((ad) => {
-                  const ctr = ad.impressions > 0 ? ((ad.clicks / ad.impressions) * 100).toFixed(1) : '0.0';
-                  return (
-                    <tr key={ad.id} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30">
-                      <td className="px-4 py-3 max-w-md">
-                        <div className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          {ad.advertiserName} · <span className="font-normal text-zinc-500">{ad.categoryLabel}</span>
-                        </div>
-                        <div className="text-zinc-700 dark:text-zinc-300 mt-0.5">{ad.headline}</div>
-                        <a
-                          href={ad.targetUrl}
-                          target="_blank"
-                          rel="noopener noreferrer sponsored"
-                          className="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-500 hover:text-blue-600 mt-0.5 break-all"
-                        >
-                          <span>{ad.targetUrl}</span>
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </a>
-                      </td>
-                      <td className="px-4 py-3 capitalize font-mono text-zinc-700 dark:text-zinc-300">
-                        {ad.slot}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`font-medium ${
-                            !ad.active
-                              ? 'text-zinc-500 dark:text-zinc-400'
+        return (
+          <section className="space-y-6">
+            {/* Ad Performance & Verification Bar */}
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-6 flex-1">
+                <div>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Active Placements</p>
+                  <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-50 tabular-nums">
+                    {activeAdsCount} <span className="text-xs font-normal text-zinc-500">/ {ads.length}</span>
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Link Health</p>
+                  <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-50 tabular-nums">
+                    {verifiedAdsCount}/{activeAdsCount}{' '}
+                    <span
+                      className={`text-xs font-medium ${
+                        errorAdsCount > 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {errorAdsCount > 0 ? `${errorAdsCount} error` : 'verified'}
+                    </span>
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Total Impressions</p>
+                  <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-50 font-mono tabular-nums">
+                    {totalImpressions}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Total Clicks · CTR</p>
+                  <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-50 font-mono tabular-nums">
+                    {totalClicks} <span className="text-xs font-normal text-zinc-500">({aggregateCtr}%)</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={busyAction !== null || activeAdsCount === 0}
+                  onClick={handleVerifyAllAds}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors whitespace-nowrap min-h-[38px]"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'verify-all-ads' ? 'animate-spin' : ''}`} />
+                  <span>{busyAction === 'verify-all-ads' ? 'Verifying...' : 'Verify All Links'}</span>
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleAddAd}
+              className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-5 space-y-4"
+            >
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Add Affiliate Advertisement
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                <select
+                  value={newAdSlot}
+                  onChange={(e) => setNewAdSlot(e.target.value === 'sidebar' ? 'sidebar' : 'inline')}
+                  aria-label="Placement Slot"
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+                >
+                  <option value="inline">Inline Stream Slot</option>
+                  <option value="sidebar">Sidebar Slot</option>
+                </select>
+                <input
+                  type="text"
+                  required
+                  placeholder="Advertiser Name (e.g. Alibaba.com)"
+                  value={newAdAdvertiser}
+                  onChange={(e) => setNewAdAdvertiser(e.target.value)}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+                />
+                <input
+                  type="text"
+                  placeholder="Display Domain (e.g. alibaba.com)"
+                  value={newAdDomain}
+                  onChange={(e) => setNewAdDomain(e.target.value)}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+                />
+                <input
+                  type="text"
+                  placeholder="Category Label"
+                  value={newAdCategory}
+                  onChange={(e) => setNewAdCategory(e.target.value)}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Editorial Headline"
+                  value={newAdHeadline}
+                  onChange={(e) => setNewAdHeadline(e.target.value)}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+                />
+                <input
+                  type="url"
+                  required
+                  placeholder="https://rzekl.com/..."
+                  value={newAdUrl}
+                  onChange={(e) => setNewAdUrl(e.target.value)}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs font-mono text-zinc-900 dark:text-zinc-100"
+                />
+                <input
+                  type="text"
+                  placeholder="CTA Label (e.g. Explore Deals)"
+                  value={newAdCta}
+                  onChange={(e) => setNewAdCta(e.target.value)}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+              <input
+                type="text"
+                placeholder="Concise description"
+                value={newAdDescription}
+                onChange={(e) => setNewAdDescription(e.target.value)}
+                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+              />
+              <div>
+                <button
+                  type="submit"
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 px-4 py-2 text-xs font-medium text-white dark:text-zinc-900 hover:bg-zinc-800 dark:hover:bg-zinc-200 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Advertisement</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822]">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Advertiser &amp; Headline</th>
+                    <th className="px-4 py-3 font-medium">Slot</th>
+                    <th className="px-4 py-3 font-medium">Link Health</th>
+                    <th className="px-4 py-3 font-medium text-right">Impressions</th>
+                    <th className="px-4 py-3 font-medium text-right">Clicks</th>
+                    <th className="px-4 py-3 font-medium text-right">CTR</th>
+                    <th className="px-4 py-3 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                  {ads.map((ad) => {
+                    const ctr = ad.impressions > 0 ? ((ad.clicks / ad.impressions) * 100).toFixed(1) : '0.0';
+                    return (
+                      <tr key={ad.id} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30">
+                        <td className="px-4 py-3 max-w-md">
+                          <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                            {ad.advertiserName} · <span className="font-normal text-zinc-500">{ad.categoryLabel}</span>
+                          </div>
+                          <div className="text-zinc-700 dark:text-zinc-300 mt-0.5">{ad.headline}</div>
+                          <a
+                            href={ad.targetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer sponsored"
+                            className="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-500 hover:text-blue-600 mt-0.5 break-all"
+                          >
+                            <span>{ad.targetUrl}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        </td>
+                        <td className="px-4 py-3 capitalize font-mono text-zinc-700 dark:text-zinc-300">
+                          {ad.slot}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            className={`font-medium ${
+                              !ad.active
+                                ? 'text-zinc-500 dark:text-zinc-400'
+                                : ad.lastStatus === 'ok'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : ad.lastStatus === 'error'
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {!ad.active
+                              ? 'Paused'
                               : ad.lastStatus === 'ok'
-                              ? 'text-emerald-700 dark:text-emerald-400'
+                              ? 'Verified'
                               : ad.lastStatus === 'error'
-                              ? 'text-red-600 dark:text-red-400'
-                              : 'text-amber-700 dark:text-amber-400'
-                          }`}
-                        >
-                          {!ad.active
-                            ? 'Paused'
-                            : ad.lastStatus === 'ok'
-                            ? 'Verified'
-                            : ad.lastStatus === 'error'
-                            ? 'Check URL'
-                            : 'Pending'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
-                        {ad.impressions}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
-                        {ad.clicks}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
-                        {ctr}%
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() =>
-                              runAdminAction(`slot-ad-${ad.id}`, async () => {
-                                const nextSlot = ad.slot === 'inline' ? 'sidebar' : 'inline';
-                                const res = await fetch(`/api/admin/ads/${ad.id}`, {
-                                  method: 'PATCH',
-                                  headers: {
-                                    'Content-Type': 'application/json',
-                                    Authorization: `Bearer ${token}`,
-                                  },
-                                  body: JSON.stringify({ slot: nextSlot }),
-                                });
-                                if (!res.ok) throw new Error('Failed to switch slot');
-                              })
-                            }
-                            className="rounded border border-zinc-200 dark:border-zinc-800 px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
-                          >
-                            Move to {ad.slot === 'inline' ? 'Sidebar' : 'Inline'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() =>
-                              runAdminAction(`toggle-ad-${ad.id}`, async () => {
-                                const res = await fetch(`/api/admin/ads/${ad.id}`, {
-                                  method: 'PATCH',
-                                  headers: {
-                                    'Content-Type': 'application/json',
-                                    Authorization: `Bearer ${token}`,
-                                  },
-                                  body: JSON.stringify({ active: !ad.active }),
-                                });
-                                if (!res.ok) throw new Error('Failed to toggle ad');
-                              })
-                            }
-                            className="rounded border border-zinc-200 dark:border-zinc-800 px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
-                          >
-                            {ad.active ? 'Pause' : 'Resume'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() =>
-                              runAdminAction(`del-ad-${ad.id}`, async () => {
-                                const res = await fetch(`/api/admin/ads/${ad.id}`, {
-                                  method: 'DELETE',
-                                  headers: { Authorization: `Bearer ${token}` },
-                                });
-                                if (!res.ok) throw new Error('Failed to delete ad');
-                              })
-                            }
-                            aria-label={`Delete ${ad.advertiserName}`}
-                            className="rounded border border-red-200 dark:border-red-900/60 p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+                              ? 'Check URL'
+                              : 'Unchecked'}
+                          </div>
+                          <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5">
+                            {formatTimestamp(ad.lastCheckedAt)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                          {ad.impressions}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                          {ad.clicks}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
+                          {ctr}%
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => openAdEditor(ad)}
+                              className="inline-flex items-center gap-1 rounded border border-zinc-200 dark:border-zinc-800 px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() =>
+                                runAdminAction(`verify-ad-${ad.id}`, async () => {
+                                  const res = await fetch(`/api/admin/ads/${ad.id}/verify`, {
+                                    method: 'POST',
+                                    headers: { Authorization: `Bearer ${token}` },
+                                  });
+                                  const data = (await res.json()) as { status?: string; error?: string };
+                                  if (!res.ok) throw new Error(data.error || 'Failed to verify link');
+                                  setActionMsg(
+                                    `${ad.advertiserName}: ${
+                                      data.status === 'ok' ? 'link verified live.' : 'target URL returned an error.'
+                                    }`
+                                  );
+                                })
+                              }
+                              className="rounded border border-zinc-200 dark:border-zinc-800 px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
+                            >
+                              Verify
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() =>
+                                runAdminAction(`slot-ad-${ad.id}`, async () => {
+                                  const nextSlot = ad.slot === 'inline' ? 'sidebar' : 'inline';
+                                  const res = await fetch(`/api/admin/ads/${ad.id}`, {
+                                    method: 'PATCH',
+                                    headers: {
+                                      'Content-Type': 'application/json',
+                                      Authorization: `Bearer ${token}`,
+                                    },
+                                    body: JSON.stringify({ slot: nextSlot }),
+                                  });
+                                  if (!res.ok) throw new Error('Failed to switch slot');
+                                })
+                              }
+                              className="rounded border border-zinc-200 dark:border-zinc-800 px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
+                            >
+                              Move to {ad.slot === 'inline' ? 'Sidebar' : 'Inline'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() =>
+                                runAdminAction(`toggle-ad-${ad.id}`, async () => {
+                                  const res = await fetch(`/api/admin/ads/${ad.id}`, {
+                                    method: 'PATCH',
+                                    headers: {
+                                      'Content-Type': 'application/json',
+                                      Authorization: `Bearer ${token}`,
+                                    },
+                                    body: JSON.stringify({ active: !ad.active }),
+                                  });
+                                  if (!res.ok) throw new Error('Failed to toggle ad');
+                                })
+                              }
+                              className="rounded border border-zinc-200 dark:border-zinc-800 px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
+                            >
+                              {ad.active ? 'Pause' : 'Resume'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() =>
+                                runAdminAction(`del-ad-${ad.id}`, async () => {
+                                  const res = await fetch(`/api/admin/ads/${ad.id}`, {
+                                    method: 'DELETE',
+                                    headers: { Authorization: `Bearer ${token}` },
+                                  });
+                                  if (!res.ok) throw new Error('Failed to delete ad');
+                                })
+                              }
+                              aria-label={`Delete ${ad.advertiserName}`}
+                              className="rounded border border-red-200 dark:border-red-900/60 p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Tab 4: Activity Log */}
       {tab === 'logs' && (
@@ -1548,6 +1725,162 @@ export function AdminPage({ token, onSetToken, onNavigate }: AdminPageProps) {
                 className="rounded-lg bg-zinc-900 dark:bg-zinc-100 px-5 py-2 text-xs font-medium text-white dark:text-zinc-900"
               >
                 Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Ad Editor Modal */}
+      {editingAd && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Advertisement"
+        >
+          <form
+            onSubmit={handleSaveAdEdit}
+            className="w-full max-w-2xl rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3">
+              <h2 className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-50">
+                Edit Advertisement
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditingAd(null)}
+                className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Placement Slot</label>
+                <select
+                  value={editAdSlot}
+                  onChange={(e) => setEditAdSlot(e.target.value === 'sidebar' ? 'sidebar' : 'inline')}
+                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm"
+                >
+                  <option value="inline">Inline Stream Slot</option>
+                  <option value="sidebar">Sidebar Slot</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Sort Order</label>
+                <input
+                  type="number"
+                  value={editAdSortOrder}
+                  onChange={(e) => setEditAdSortOrder(Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Visibility</label>
+                <select
+                  value={editAdActive ? 'active' : 'paused'}
+                  onChange={(e) => setEditAdActive(e.target.value === 'active')}
+                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm"
+                >
+                  <option value="active">Active (Live)</option>
+                  <option value="paused">Paused</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Advertiser Name</label>
+                <input
+                  type="text"
+                  required
+                  value={editAdAdvertiser}
+                  onChange={(e) => setEditAdAdvertiser(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Display Domain</label>
+                <input
+                  type="text"
+                  required
+                  value={editAdDomain}
+                  onChange={(e) => setEditAdDomain(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Category Label</label>
+                <input
+                  type="text"
+                  required
+                  value={editAdCategory}
+                  onChange={(e) => setEditAdCategory(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="md:col-span-2 space-y-1">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Headline</label>
+                <input
+                  type="text"
+                  required
+                  value={editAdHeadline}
+                  onChange={(e) => setEditAdHeadline(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">CTA Label</label>
+                <input
+                  type="text"
+                  required
+                  value={editAdCta}
+                  onChange={(e) => setEditAdCta(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Target Affiliate URL</label>
+              <input
+                type="url"
+                required
+                value={editAdUrl}
+                onChange={(e) => setEditAdUrl(e.target.value)}
+                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-xs font-mono"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Description</label>
+              <textarea
+                rows={2}
+                required
+                value={editAdDescription}
+                onChange={(e) => setEditAdDescription(e.target.value)}
+                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-[#0B0E14] px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingAd(null)}
+                className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busyAction !== null}
+                className="rounded-lg bg-zinc-900 dark:bg-zinc-100 px-5 py-2 text-xs font-medium text-white dark:text-zinc-900"
+              >
+                Save &amp; Verify Ad
               </button>
             </div>
           </form>

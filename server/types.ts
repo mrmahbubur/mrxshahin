@@ -188,7 +188,7 @@ export interface AiControlStatus {
 export type AdSlot = 'inline' | 'sidebar';
 export type AdHealthStatus = 'ok' | 'error' | 'pending';
 
-export interface AdRecord {
+export interface PublicAd {
   id: number;
   slot: AdSlot;
   advertiserName: string;
@@ -198,6 +198,9 @@ export interface AdRecord {
   description: string;
   ctaLabel: string;
   targetUrl: string;
+}
+
+export interface AdRecord extends PublicAd {
   active: boolean;
   sortOrder: number;
   impressions: number;
