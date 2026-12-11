@@ -3,6 +3,7 @@ import * as cheerio from 'cheerio';
 import {
   addLog,
   countPostsForSite,
+  deactivateRemovedHubSite,
   deleteDeadHubSiteIfUnused,
   getLatestSnapshot,
   getSetting,
@@ -1056,6 +1057,17 @@ function buildChangeReport(
   };
 }
 
+function isPermanentDeadSiteError(errMsg: string): boolean {
+  const lower = errMsg.toLowerCase();
+  return (
+    /\bhttp\s+(?:404|410)\b/.test(lower) ||
+    lower.includes('enotfound') ||
+    lower.includes('eai_again') ||
+    lower.includes('err_name_not_resolved') ||
+    lower.includes('nxdomain')
+  );
+}
+
 async function verifyCandidateUrlReachable(candidateUrl: string): Promise<boolean> {
   try {
     const valid = validateExternalUrl(candidateUrl);
@@ -1091,7 +1103,12 @@ async function verifyCandidateUrlReachable(candidateUrl: string): Promise<boolea
   }
 }
 
-export async function syncHubSitesOnly(): Promise<{ discovered: number; added: number; hubUrl: string }> {
+export async function syncHubSitesOnly(): Promise<{
+  discovered: number;
+  added: number;
+  pruned: number;
+  hubUrl: string;
+}> {
   const rawHubUrl = (await getSetting('hub_url')) || DEFAULT_HUB_URL;
   const hubUrl = normalizeUrl(rawHubUrl);
 
@@ -1203,52 +1220,35 @@ export async function syncHubSitesOnly(): Promise<{ discovered: number; added: n
       }
     }
 
-    const verifiedBundleCandidates: Array<{ name: string; url: string; githubRepo: string | null }> = [];
-    const structuralCandidates: Array<{ name: string; url: string; githubRepo: string | null }> = [];
-    const structuralCandidateSet = new Set<string>();
+    const existingSites = await listSites();
+    const existingByUrl = new Map(existingSites.map((s) => [s.url, s]));
 
-    // Track structural links discovered from live DOM, RSS, or JSON-LD
-    $('a[href]').each((_, el) => {
-      const href = $(el).attr('href');
-      if (!href) return;
-      try {
-        structuralCandidateSet.add(normalizeUrl(new URL(href, resolvedHubUrl).toString()));
-      } catch {
-        // ignore
+    // Probe all discovered candidates that aren't already verified 'ok' so dead links from HTML/RSS/bundles are never added or re-added
+    const finalCandidates: Array<{ name: string; url: string; githubRepo: string | null }> = [];
+    const probeQueue = candidates.filter((item) => {
+      const existing = existingByUrl.get(item.url);
+      if (existing && existing.lastStatus === 'ok') {
+        finalCandidates.push(item);
+        return false;
       }
+      return true;
     });
-    for (const sameAsUrl of hubJsonLd.sameAsUrls) {
-      try {
-        structuralCandidateSet.add(normalizeUrl(sameAsUrl));
-      } catch {
-        // ignore
-      }
-    }
 
-    const bundleRegexOnly: Array<{ name: string; url: string; githubRepo: string | null }> = [];
-    for (const item of candidates) {
-      if (structuralCandidateSet.has(item.url)) {
-        structuralCandidates.push(item);
-      } else {
-        bundleRegexOnly.push(item);
-      }
-    }
-
-    if (bundleRegexOnly.length > 0) {
-      const probeResults = await Promise.all(
-        bundleRegexOnly.map(async (item) => ({
-          item,
-          ok: await verifyCandidateUrlReachable(item.url),
-        }))
-      );
-      for (const probe of probeResults) {
-        if (probe.ok) {
-          verifiedBundleCandidates.push(probe.item);
+    if (probeQueue.length > 0) {
+      const concurrency = Math.min(5, probeQueue.length);
+      let cursor = 0;
+      const runProbeWorker = async () => {
+        while (cursor < probeQueue.length) {
+          const item = probeQueue[cursor++];
+          if (!item) break;
+          const ok = await verifyCandidateUrlReachable(item.url);
+          if (ok) {
+            finalCandidates.push(item);
+          }
         }
-      }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => runProbeWorker()));
     }
-
-    const finalCandidates = [...structuralCandidates, ...verifiedBundleCandidates];
 
     // Ensure hub itself is included if no external sites were found
     if (finalCandidates.length === 0) {
@@ -1260,12 +1260,28 @@ export async function syncHubSitesOnly(): Promise<{ discovered: number; added: n
     }
 
     const validCandidateUrls = new Set(finalCandidates.map((c) => c.url));
-    const existingSites = await listSites();
     let pruned = 0;
+    let deactivated = 0;
     for (const existing of existingSites) {
-      if (existing.source === 'hub' && existing.lastStatus === 'error' && !validCandidateUrls.has(existing.url)) {
+      if (existing.source !== 'hub') continue;
+
+      const missingFromHub = !validCandidateUrls.has(existing.url);
+      const permanentlyDead =
+        existing.lastStatus === 'error' && isPermanentDeadSiteError(existing.lastError || '');
+
+      if (missingFromHub || permanentlyDead) {
         const deleted = await deleteDeadHubSiteIfUnused(existing.id);
-        if (deleted) pruned++;
+        if (deleted) {
+          pruned++;
+        } else if (existing.active && (permanentlyDead || existing.lastStatus === 'error')) {
+          const deactivatedOk = await deactivateRemovedHubSite(
+            existing.id,
+            permanentlyDead
+              ? existing.lastError || 'Destination unreachable (404/DNS failure)'
+              : 'Removed from publisher hub and unreachable'
+          );
+          if (deactivatedOk) deactivated++;
+        }
       }
     }
 
@@ -1275,13 +1291,17 @@ export async function syncHubSitesOnly(): Promise<{ discovered: number; added: n
       if (result.created) added++;
     }
 
+    const extraNotes: string[] = [`${added} newly added`];
+    if (pruned > 0) extraNotes.push(`${pruned} dead link(s) pruned`);
+    if (deactivated > 0) extraNotes.push(`${deactivated} dead/removed link(s) archived`);
+
     await addLog({
       level: 'info',
       action: 'hub_sync',
-      message: `Synced ${finalCandidates.length} verified site(s) from ${hubUrl} (${added} newly added${pruned > 0 ? `, ${pruned} dead link(s) pruned` : ''})`,
+      message: `Synced ${finalCandidates.length} verified site(s) from ${hubUrl} (${extraNotes.join(', ')})`,
     });
 
-    return { discovered: finalCandidates.length, added, hubUrl };
+    return { discovered: finalCandidates.length, added, pruned, hubUrl };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     await addLog({
@@ -1290,7 +1310,7 @@ export async function syncHubSitesOnly(): Promise<{ discovered: number; added: n
       message: `Hub sync encountered an error fetching ${hubUrl}`,
       details: errMsg,
     });
-    return { discovered: 0, added: 0, hubUrl };
+    return { discovered: 0, added: 0, pruned: 0, hubUrl };
   }
 }
 
@@ -1483,6 +1503,24 @@ export async function checkSingleSite(
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     await updateSiteStatus(site.id, 'error', errMsg);
+    if (site.source === 'hub' && isPermanentDeadSiteError(errMsg)) {
+      const deleted = await deleteDeadHubSiteIfUnused(site.id);
+      if (deleted) {
+        await addLog({
+          level: 'info',
+          siteName: site.name,
+          action: 'hub_pruned',
+          message: `Pruned dead hub site ${site.name} (${site.url})`,
+          details: errMsg,
+        });
+        return {
+          status: 'error',
+          changed: false,
+          postCreated: false,
+          message: `Pruned dead hub site: ${errMsg}`,
+        };
+      }
+    }
     await addLog({
       level: 'error',
       siteId: site.id,

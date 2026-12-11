@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import { verifyAllActiveAds } from './adsService.ts';
 import {
   addLog,
@@ -17,8 +17,9 @@ import {
   setSetting,
   updatePost,
 } from './db.ts';
-import { getGeminiApiKey } from './env.ts';
 import { emitPublicPostPublished, emitPublicPostUpdated } from './events.ts';
+import { generateStructuredJson, hasAvailableGeminiTextModel } from './geminiClient.ts';
+import { isFallbackAuthoredHtml, regeneratePostContent } from './generator.ts';
 import { checkSingleSite, runMonitoringCycle, syncHubSitesOnly } from './monitor.ts';
 import { validateSlug } from './security.ts';
 import {
@@ -43,26 +44,12 @@ const VALID_ACTIONS = new Set<AiDirectiveAction>([
   'heal_thumbnails',
   'promote_ready_drafts',
   'repair_post_metadata',
+  'upgrade_fallback_posts',
   'verify_ads',
   'prune_logs',
 ]);
 
 let maintenanceInProgress = false;
-const supervisorModelCooldownUntil: Record<string, number> = {};
-const SUPERVISOR_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
-
-function getAiClient(): GoogleGenAI | null {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
 
 export function isMaintenanceRunning(): boolean {
   return maintenanceInProgress;
@@ -155,6 +142,7 @@ async function evaluateSystemWithAi(telemetry: {
   missingThumbnailCount: number;
   missingDiskCacheCount: number;
   postsNeedingMetaRepair: number;
+  fallbackPostsCount: number;
   adsNeedingVerification: number;
   recentErrors: string[];
 }): Promise<SupervisorEvaluation> {
@@ -168,6 +156,9 @@ async function evaluateSystemWithAi(telemetry: {
   }
   if (telemetry.postsNeedingMetaRepair > 0) {
     deterministicActions.add('repair_post_metadata');
+  }
+  if (telemetry.fallbackPostsCount > 0 && hasAvailableGeminiTextModel()) {
+    deterministicActions.add('upgrade_fallback_posts');
   }
   if (!telemetry.draftMode && telemetry.draftPosts > 0) {
     deterministicActions.add('promote_ready_drafts');
@@ -191,29 +182,13 @@ async function evaluateSystemWithAi(telemetry: {
       ? `All ${telemetry.activeSites} active sites and ${telemetry.publishedPosts} published dispatches verified nominal; watching in real time.`
       : `Autonomous maintenance active: recovering ${telemetry.errorSites + telemetry.pendingSites + telemetry.uncoveredActiveSites} site(s) and repairing ${telemetry.missingThumbnailCount + telemetry.missingDiskCacheCount} asset(s).`;
 
-  const ai = getAiClient();
-  const availableModels = SUPERVISOR_MODELS.filter((m) => Date.now() >= (supervisorModelCooldownUntil[m] ?? 0));
-  if (!ai || availableModels.length === 0) {
-    return {
-      systemHealth: deterministicHealth,
-      recommendedIntervalMinutes: deterministicInterval,
-      headlineDirective: deterministicDirective,
-      actions: Array.from(deterministicActions),
-      usedAiReasoning: false,
-      reasoningModel: 'gemini-4-hydrogen',
-      fallbackReason: !ai
-        ? 'GEMINI_API_KEY not configured'
-        : 'AI supervisor in temporary cooldown; real-time deterministic controller active',
-    };
-  }
-
-  let lastErr: unknown = null;
-  for (const model of availableModels) {
-    const thinkingLevel = model === 'gemini-3.5-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: `You are the autonomous Backend AI Operations Director for M R S Auto Blog.
+  const result = await generateStructuredJson<{
+    systemHealth?: string;
+    recommendedIntervalMinutes?: number;
+    headlineDirective?: string;
+    actions?: string[];
+  }>({
+    contents: `You are the autonomous Backend AI Operations Director for M R S Auto Blog.
 Analyze this real-time system telemetry and decide which safe maintenance actions to run right now and what monitoring cadence (1 to 15 minutes) to schedule next.
 
 TELEMETRY:
@@ -224,105 +199,84 @@ RULES:
 - Choose "retry_error_sites" if errorSites > 0, pendingSites > 0, or uncoveredActiveSites > 0.
 - Choose "heal_thumbnails" if missingThumbnailCount > 0 or missingDiskCacheCount > 0.
 - Choose "repair_post_metadata" if postsNeedingMetaRepair > 0.
+- Choose "upgrade_fallback_posts" if fallbackPostsCount > 0 so all dispatches are AI-authored.
 - Choose "promote_ready_drafts" ONLY when draftMode is false and draftPosts > 0.
 - Choose "verify_ads" if adsNeedingVerification > 0.
 - Choose "prune_logs" to keep log storage healthy.
-- Keep recommendedIntervalMinutes at 1 when recovering, bootstrapping, or actively watching updates; 2-5 when stable.
+- Keep recommendedIntervalMinutes at 1 for real-time active monitoring, recovering, or upgrading; only use 2-5 when degraded rate limits require throttling.
 - Keep headlineDirective under 140 characters, factual and grounded strictly in the telemetry.`,
-        config: {
-          abortSignal: AbortSignal.timeout(10000),
-          thinkingConfig: { thinkingLevel },
-          systemInstruction:
-            'You are a reliable autonomous backend operations controller. Output strictly valid JSON matching the schema.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              systemHealth: {
-                type: Type.STRING,
-                description: 'One of: healthy, degraded, recovering',
-              },
-              recommendedIntervalMinutes: {
-                type: Type.INTEGER,
-                description: 'Integer between 1 and 15',
-              },
-              headlineDirective: {
-                type: Type.STRING,
-                description: 'Concise operational summary grounded in telemetry',
-              },
-              actions: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-            },
-            required: ['systemHealth', 'recommendedIntervalMinutes', 'headlineDirective', 'actions'],
-          },
+    timeoutMs: 10_000,
+    systemInstruction:
+      'You are a reliable autonomous backend operations controller. Output strictly valid JSON matching the schema.',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        systemHealth: {
+          type: Type.STRING,
+          description: 'One of: healthy, degraded, recovering',
         },
-      });
+        recommendedIntervalMinutes: {
+          type: Type.INTEGER,
+          description: 'Integer between 1 and 15',
+        },
+        headlineDirective: {
+          type: Type.STRING,
+          description: 'Concise operational summary grounded in telemetry',
+        },
+        actions: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+      },
+      required: ['systemHealth', 'recommendedIntervalMinutes', 'headlineDirective', 'actions'],
+    },
+  });
 
-      const rawText = response.text?.trim() || '';
-      const parsed = JSON.parse(rawText) as {
-        systemHealth?: string;
-        recommendedIntervalMinutes?: number;
-        headlineDirective?: string;
-        actions?: string[];
-      };
+  if (!result.ok) {
+    return {
+      systemHealth: deterministicHealth,
+      recommendedIntervalMinutes: deterministicInterval,
+      headlineDirective: deterministicDirective,
+      actions: Array.from(deterministicActions),
+      usedAiReasoning: false,
+      reasoningModel: 'gemini-4-hydrogen',
+      fallbackReason: result.reason,
+    };
+  }
 
-      const health: AiSystemHealth =
-        parsed.systemHealth === 'degraded' || parsed.systemHealth === 'recovering' || parsed.systemHealth === 'healthy'
-          ? parsed.systemHealth
-          : deterministicHealth;
+  const parsed = result.data;
+  const health: AiSystemHealth =
+    parsed.systemHealth === 'degraded' ||
+    parsed.systemHealth === 'recovering' ||
+    parsed.systemHealth === 'healthy'
+      ? parsed.systemHealth
+      : deterministicHealth;
 
-      const interval = Number.isFinite(parsed.recommendedIntervalMinutes)
-        ? Math.min(15, Math.max(1, Math.round(Number(parsed.recommendedIntervalMinutes))))
-        : deterministicInterval;
+  const rawInterval = Number.isFinite(parsed.recommendedIntervalMinutes)
+    ? Math.min(15, Math.max(1, Math.round(Number(parsed.recommendedIntervalMinutes))))
+    : deterministicInterval;
+  const interval = health === 'healthy' ? 1 : rawInterval;
 
-      const mergedActions = new Set<AiDirectiveAction>(deterministicActions);
-      if (Array.isArray(parsed.actions)) {
-        for (const act of parsed.actions) {
-          if (VALID_ACTIONS.has(act as AiDirectiveAction)) {
-            mergedActions.add(act as AiDirectiveAction);
-          }
-        }
-      }
-
-      return {
-        systemHealth: health,
-        recommendedIntervalMinutes: interval,
-        headlineDirective:
-          typeof parsed.headlineDirective === 'string' && parsed.headlineDirective.trim()
-            ? parsed.headlineDirective.trim().slice(0, 160)
-            : deterministicDirective,
-        actions: Array.from(mergedActions),
-        usedAiReasoning: true,
-        reasoningModel: model,
-        fallbackReason: null,
-      };
-    } catch (err) {
-      lastErr = err;
-      const errMsg = err instanceof Error ? err.message : String(err);
-      const lower = errMsg.toLowerCase();
-      if (lower.includes('limit: 0') || lower.includes('403') || lower.includes('permission')) {
-        supervisorModelCooldownUntil[model] = Date.now() + 60 * 60 * 1000;
-      } else if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted')) {
-        supervisorModelCooldownUntil[model] = Date.now() + 60 * 1000;
-      } else if (lower.includes('aborted') || lower.includes('timeout')) {
-        supervisorModelCooldownUntil[model] = Date.now() + 20 * 1000;
+  const mergedActions = new Set<AiDirectiveAction>(deterministicActions);
+  if (Array.isArray(parsed.actions)) {
+    for (const act of parsed.actions) {
+      if (VALID_ACTIONS.has(act as AiDirectiveAction)) {
+        mergedActions.add(act as AiDirectiveAction);
       }
     }
   }
 
-  const errMsg = (lastErr instanceof Error ? lastErr.message : String(lastErr || 'AI supervisor unavailable'))
-    .split('\n')[0]
-    .slice(0, 180);
   return {
-    systemHealth: deterministicHealth,
-    recommendedIntervalMinutes: deterministicInterval,
-    headlineDirective: deterministicDirective,
-    actions: Array.from(deterministicActions),
-    usedAiReasoning: false,
-    reasoningModel: 'gemini-4-hydrogen',
-    fallbackReason: errMsg,
+    systemHealth: health,
+    recommendedIntervalMinutes: interval,
+    headlineDirective:
+      typeof parsed.headlineDirective === 'string' && parsed.headlineDirective.trim()
+        ? parsed.headlineDirective.trim().slice(0, 160)
+        : deterministicDirective,
+    actions: Array.from(mergedActions),
+    usedAiReasoning: true,
+    reasoningModel: result.model,
+    fallbackReason: null,
   };
 }
 
@@ -378,6 +332,8 @@ export async function runAiMaintenanceAndControl(
       );
     });
 
+    const fallbackPosts = posts.filter((p) => isFallbackAuthoredHtml(p.contentHtml));
+
     const recentErrors = recentLogs
       .filter((l) => l.level === 'error')
       .slice(0, 6)
@@ -404,6 +360,7 @@ export async function runAiMaintenanceAndControl(
       missingThumbnailCount: missingThumbs.length,
       missingDiskCacheCount,
       postsNeedingMetaRepair: postsNeedingMetaRepair.length,
+      fallbackPostsCount: fallbackPosts.length,
       adsNeedingVerification: adsToVerify.length,
       recentErrors,
     });
@@ -503,7 +460,7 @@ export async function runAiMaintenanceAndControl(
 
           if (hasTrailingConnectorOrPreposition(post.title)) {
             const cleanedTitle = formatEditorialTitle(post.title, 96);
-            if (cleanedTitle && cleanedTitle !== post.title) {
+            if (cleanedTitle && cleanedTitle !== post.title && !hasTrailingConnectorOrPreposition(cleanedTitle)) {
               patch.title = cleanedTitle;
             }
           }
@@ -512,7 +469,16 @@ export async function runAiMaintenanceAndControl(
               post.summary && post.summary.trim().length >= 20
                 ? post.summary
                 : plainText || `${post.siteName}: ${patch.title || post.title}`;
-            patch.summary = formatSummaryText(sourceSummary, 285) || `${sourceSummary.trim()}.`;
+            let repairedSummary = formatSummaryText(sourceSummary, 285);
+            if (!repairedSummary || repairedSummary.length < 20 || hasTrailingConnectorOrPreposition(repairedSummary)) {
+              repairedSummary = formatSummaryText(
+                plainText || `${post.siteName} real-time editorial overview for ${patch.title || post.title}`,
+                285
+              );
+            }
+            if (repairedSummary && repairedSummary !== post.summary) {
+              patch.summary = repairedSummary;
+            }
           }
           if (
             !post.metaDescription ||
@@ -523,7 +489,16 @@ export async function runAiMaintenanceAndControl(
               post.metaDescription && post.metaDescription.trim().length >= 20
                 ? post.metaDescription
                 : patch.summary || post.summary || patch.title || post.title;
-            patch.metaDescription = formatMetaDescription(sourceMeta, 158);
+            let repairedMeta = formatMetaDescription(sourceMeta, 158);
+            if (!repairedMeta || repairedMeta.length < 20 || hasTrailingConnectorOrPreposition(repairedMeta)) {
+              repairedMeta = formatMetaDescription(
+                patch.summary || post.summary || plainText || `${post.siteName}: ${patch.title || post.title}`,
+                158
+              );
+            }
+            if (repairedMeta && repairedMeta !== post.metaDescription) {
+              patch.metaDescription = repairedMeta;
+            }
           }
           if (post.readingTimeMinutes !== expectedReadingTime) {
             patch.readingTimeMinutes = expectedReadingTime;
@@ -539,6 +514,30 @@ export async function runAiMaintenanceAndControl(
         }
         if (repairedCount > 0) {
           actionsExecuted.push(`repaired_metadata(${repairedCount})`);
+        }
+      }
+
+      if (
+        evaluation.actions.includes('upgrade_fallback_posts') &&
+        fallbackPosts.length > 0 &&
+        hasAvailableGeminiTextModel()
+      ) {
+        const upgradeLimit = trigger === 'manual' ? 4 : 2;
+        let upgradedCount = 0;
+        for (const fallbackPost of fallbackPosts.slice(0, upgradeLimit)) {
+          if (!hasAvailableGeminiTextModel()) break;
+          try {
+            const upgraded = await regeneratePostContent(fallbackPost.id);
+            if (isFallbackAuthoredHtml(upgraded.contentHtml)) {
+              break;
+            }
+            upgradedCount++;
+          } catch {
+            break;
+          }
+        }
+        if (upgradedCount > 0) {
+          actionsExecuted.push(`upgraded_fallback_posts(${upgradedCount})`);
         }
       }
 

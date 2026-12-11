@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
-import { getGeminiApiKey } from './env.ts';
+import {
+  classifyAiError,
+  getSharedGeminiClient,
+  summarizeAiError,
+} from './geminiClient.ts';
 import { escapeXml, validateExternalUrl, validateSlug } from './security.ts';
 
 const THUMB_WIDTH = 1280;
@@ -33,19 +36,6 @@ export function saveThumbnailToDiskCache(slug: string, pngBuffer: Buffer): void 
   } catch (err) {
     console.warn('Unable to write thumbnail disk cache:', err);
   }
-}
-
-function getAiClient(): GoogleGenAI | null {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
 }
 
 function wrapLines(text: string, maxCharsPerLine: number, maxLines: number): string[] {
@@ -243,21 +233,6 @@ export async function buildFallbackThumbnailPng(
   }
 }
 
-function summarizeThumbnailError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (raw.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw) as { error?: { message?: string; code?: number; status?: string } };
-      if (parsed?.error?.message) {
-        return parsed.error.message.split('\n')[0].slice(0, 180);
-      }
-    } catch {
-      // ignore non-JSON message
-    }
-  }
-  return raw.split('\n')[0].slice(0, 180);
-}
-
 let imageModelCooldownUntil = 0;
 
 export async function generatePostThumbnail(options: {
@@ -273,7 +248,7 @@ export async function generatePostThumbnail(options: {
   source: 'ai-image' | 'live-og-image' | 'studio-svg';
   fallbackReason?: string;
 }> {
-  const ai = getAiClient();
+  const ai = getSharedGeminiClient();
   let baseImageBuffer: Buffer | null = null;
   let usedAiImage = false;
   let source: 'ai-image' | 'live-og-image' | 'studio-svg' = 'studio-svg';
@@ -309,12 +284,14 @@ export async function generatePostThumbnail(options: {
         fallbackReason = 'Gemini image response did not include inline image data';
       }
     } catch (err) {
-      fallbackReason = summarizeThumbnailError(err);
-      const rawLower = (err instanceof Error ? err.message : String(err)).toLowerCase();
-      if (rawLower.includes('limit: 0') || rawLower.includes('403') || rawLower.includes('permission')) {
-        imageModelCooldownUntil = Date.now() + 60 * 60 * 1000;
-      } else if (rawLower.includes('429') || rawLower.includes('quota') || rawLower.includes('resource_exhausted')) {
+      const classified = classifyAiError(err, 'gemini-3.1-flash-lite-image');
+      fallbackReason = classified.summary;
+      if (classified.category === 'permission' || classified.category === 'not_found') {
+        imageModelCooldownUntil = Date.now() + 6 * 60 * 60 * 1000;
+      } else if (classified.category === 'rate_limit') {
         imageModelCooldownUntil = Date.now() + 15 * 60 * 1000;
+      } else {
+        imageModelCooldownUntil = Date.now() + 60 * 1000;
       }
     }
   } else if (!ai) {
@@ -362,7 +339,7 @@ export async function generatePostThumbnail(options: {
     } catch (err) {
       usedAiImage = false;
       source = 'studio-svg';
-      fallbackReason = `Sharp composite failed on background image: ${summarizeThumbnailError(err)}`;
+      fallbackReason = `Sharp composite failed on background image: ${summarizeAiError(err)}`;
     }
   }
 

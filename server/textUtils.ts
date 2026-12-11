@@ -23,7 +23,7 @@ export function countWords(text: string): number {
 export function hasTrailingConnectorOrPreposition(text: string): boolean {
   const normalized = normalizeSpaces(text);
   if (!normalized) return false;
-  if (/[$£€#…]$|\.{3}$/.test(normalized)) return true;
+  if (/[$£€#…]$|\.{2,}$/.test(normalized)) return true;
 
   const withoutSentenceEnd = normalized.replace(/[.!?]+$/, '').trim();
   if (!withoutSentenceEnd) return false;
@@ -36,7 +36,9 @@ export function hasTrailingConnectorOrPreposition(text: string): boolean {
 }
 
 export function truncateAtWordBoundary(text: string, maxLen: number): string {
-  const clean = normalizeSpaces(text);
+  const clean = normalizeSpaces(text)
+    .replace(/(?:\.{2,}|…)+$/, '')
+    .trim();
   if (!clean) return '';
 
   const wasTruncated = clean.length > maxLen;
@@ -48,11 +50,12 @@ export function truncateAtWordBoundary(text: string, maxLen: number): string {
     candidate = lastSpace > Math.floor(maxLen * 0.45) ? sliced.slice(0, lastSpace) : sliced;
   }
 
-  candidate = candidate.replace(TRAILING_CONNECTOR_SYMBOL_RE, '').trim();
+  candidate = candidate.replace(/(?:\.{2,}|…)+$/, '').replace(TRAILING_CONNECTOR_SYMBOL_RE, '').trim();
 
   const minSafeLen = wasTruncated ? Math.floor(maxLen * 0.4) : Math.min(12, candidate.length);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 8; i++) {
     const stripped = candidate
+      .replace(/(?:\.{2,}|…)+$/, '')
       .replace(TRAILING_MULTIWORD_CONNECTOR_RE, '')
       .replace(TRAILING_DANGLING_WORD_RE, '')
       .replace(TRAILING_CONNECTOR_SYMBOL_RE, '')
@@ -66,18 +69,36 @@ export function truncateAtWordBoundary(text: string, maxLen: number): string {
 }
 
 export function formatEditorialTitle(rawTitle: string, maxLen = 96): string {
-  const cleaned = truncateAtWordBoundary(rawTitle, maxLen);
+  const withoutTrailingPunct = normalizeSpaces(rawTitle).replace(/(?:\.{2,}|…)+$/, '').trim();
+  const cleaned = truncateAtWordBoundary(withoutTrailingPunct, maxLen);
   return cleaned || normalizeSpaces(rawTitle).slice(0, maxLen).trim();
 }
 
 export function formatSummaryText(rawSummary: string, maxLen = 285): string {
-  const cleaned = truncateAtWordBoundary(rawSummary, Math.max(40, maxLen - 1)).replace(/[.!?\s]+$/, '').trim();
-  if (!cleaned) return '';
-  return `${cleaned}.`;
+  let candidate = normalizeSpaces(rawSummary).replace(/[.!?…\s]+$/, '').trim();
+  candidate = truncateAtWordBoundary(candidate, Math.max(40, maxLen - 1))
+    .replace(/[.!?…\s]+$/, '')
+    .trim();
+  if (!candidate) return '';
+  if (hasTrailingConnectorOrPreposition(candidate)) {
+    candidate = truncateAtWordBoundary(
+      candidate.replace(/[.!?…\s]+$/, '').trim(),
+      Math.max(40, maxLen - 1)
+    )
+      .replace(/[.!?…\s]+$/, '')
+      .trim();
+  }
+  return candidate ? `${candidate}.` : '';
 }
 
 export function formatMetaDescription(rawMeta: string, maxLen = 158): string {
-  return truncateAtWordBoundary(rawMeta, maxLen).replace(/[,:;\-–—\s]+$/, '').trim();
+  const normalized = normalizeSpaces(rawMeta).replace(/(?:\.{2,}|…)+$/, '').trim();
+  let candidate = truncateAtWordBoundary(normalized, maxLen).replace(/[,:;\-–—\s]+$/, '').trim();
+  if (hasTrailingConnectorOrPreposition(candidate)) {
+    const strippedEnd = candidate.replace(/[.!?…\s]+$/, '').trim();
+    candidate = truncateAtWordBoundary(strippedEnd, maxLen).replace(/[,:;\-–—\s]+$/, '').trim();
+  }
+  return candidate;
 }
 
 export function escapeHtmlText(str: string): string {

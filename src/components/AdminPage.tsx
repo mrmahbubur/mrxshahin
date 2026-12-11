@@ -199,15 +199,28 @@ export function AdminPage({ token, onSetToken, onNavigate }: AdminPageProps) {
     void loadDashboard();
 
     let source: EventSource | null = null;
-    if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
-      source = new EventSource('/api/posts/stream');
-      const refreshSilent = () => {
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSilentRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
         void loadDashboard({ silent: true });
+      }, 350);
+    };
+
+    if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+      let hasOpenedOnce = false;
+      source = new EventSource('/api/posts/stream');
+      source.onopen = () => {
+        if (hasOpenedOnce) {
+          scheduleSilentRefresh();
+        }
+        hasOpenedOnce = true;
       };
-      source.addEventListener('post:published', refreshSilent);
-      source.addEventListener('post:updated', refreshSilent);
-      source.addEventListener('post:deleted', refreshSilent);
-      source.addEventListener('ads:updated', refreshSilent);
+      source.addEventListener('post:published', scheduleSilentRefresh);
+      source.addEventListener('post:updated', scheduleSilentRefresh);
+      source.addEventListener('post:deleted', scheduleSilentRefresh);
+      source.addEventListener('ads:updated', scheduleSilentRefresh);
     }
 
     const pollTimer = setInterval(() => {
@@ -215,6 +228,7 @@ export function AdminPage({ token, onSetToken, onNavigate }: AdminPageProps) {
     }, 15000);
 
     return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
       source?.close();
       clearInterval(pollTimer);
     };

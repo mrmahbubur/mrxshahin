@@ -71,18 +71,23 @@ function formatReadableDate(iso: string): string {
 }
 
 function formatTitleWithBrand(rawTitle: string, suffix = ` – ${SITE_NAME}`, maxLen = 60): string {
-  const normalized = rawTitle.trim();
-  const combined = `${normalized}${suffix}`;
+  const normalized = rawTitle.trim().replace(/\s+/g, ' ');
+  const withoutExistingSuffix = normalized.endsWith(suffix)
+    ? normalized.slice(0, -suffix.length).trim()
+    : normalized;
+  const combined = `${withoutExistingSuffix}${suffix}`;
   if (combined.length <= maxLen) return combined;
   const budget = Math.max(24, maxLen - suffix.length);
-  return `${truncateAtWordBoundary(normalized, budget)}${suffix}`;
+  const clipped = truncateAtWordBoundary(withoutExistingSuffix, budget);
+  return `${clipped || withoutExistingSuffix.slice(0, budget).trim()}${suffix}`;
 }
 
 function fitMetaDescription(raw: string): string {
   const formatted = formatMetaDescription(raw, 158);
   if (formatted.length >= 115) return formatted;
   const suffix = ' Read grounded website updates, release summaries, and guides on M R S Auto Blog.';
-  return formatMetaDescription(`${formatted.replace(/\.+$/, '')}.${suffix}`, 158);
+  const base = formatted ? `${formatted.replace(/\.+$/, '')}.` : `${SITE_NAME}.`;
+  return formatMetaDescription(`${base}${suffix}`, 158);
 }
 
 function resolveRouteHref(ctx: SeoSiteContext, routePath: string): string {

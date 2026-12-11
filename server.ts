@@ -135,9 +135,89 @@ function resolveBaseUrl(req: express.Request): string {
   if (RUNTIME.publicBaseUrl) {
     return RUNTIME.publicBaseUrl;
   }
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
-  const host = req.get('x-forwarded-host') || req.get('host') || `localhost:${PORT}`;
+  const forwardedProto = String(req.get('x-forwarded-proto') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const proto =
+    forwardedProto === 'http' || forwardedProto === 'https'
+      ? forwardedProto
+      : req.protocol || 'http';
+  const rawHost = String(req.get('x-forwarded-host') || req.get('host') || `localhost:${PORT}`)
+    .split(',')[0]
+    .trim();
+  const host = rawHost || `localhost:${PORT}`;
   return `${proto}://${host}`;
+}
+
+const PUBLIC_BRAND_ASSETS: Array<{
+  route: string;
+  file: string;
+  contentType: string;
+  cacheControl: string;
+}> = [
+  {
+    route: '/site.webmanifest',
+    file: 'site.webmanifest',
+    contentType: 'application/manifest+json; charset=utf-8',
+    cacheControl: 'public, max-age=3600',
+  },
+  {
+    route: '/favicon.ico',
+    file: 'favicon.ico',
+    contentType: 'image/x-icon',
+    cacheControl: 'public, max-age=86400',
+  },
+  {
+    route: '/favicon.svg',
+    file: 'favicon.svg',
+    contentType: 'image/svg+xml; charset=utf-8',
+    cacheControl: 'public, max-age=86400',
+  },
+  {
+    route: '/favicon-32x32.png',
+    file: 'favicon-32x32.png',
+    contentType: 'image/png',
+    cacheControl: 'public, max-age=86400',
+  },
+  {
+    route: '/apple-touch-icon.png',
+    file: 'apple-touch-icon.png',
+    contentType: 'image/png',
+    cacheControl: 'public, max-age=86400',
+  },
+  {
+    route: '/icon-192.png',
+    file: 'icon-192.png',
+    contentType: 'image/png',
+    cacheControl: 'public, max-age=86400',
+  },
+  {
+    route: '/icon-512.png',
+    file: 'icon-512.png',
+    contentType: 'image/png',
+    cacheControl: 'public, max-age=86400',
+  },
+  {
+    route: '/og-cover.png',
+    file: 'og-cover.png',
+    contentType: 'image/png',
+    cacheControl: 'public, max-age=3600',
+  },
+];
+
+function isMissingStaticAssetRequest(reqPath: string): boolean {
+  const cleanPath = reqPath.split('?')[0].toLowerCase();
+  if (
+    cleanPath.startsWith('/assets/') ||
+    cleanPath.startsWith('/static-data/') ||
+    cleanPath.startsWith('/src/') ||
+    cleanPath.startsWith('/node_modules/')
+  ) {
+    return true;
+  }
+  const ext = path.posix.extname(cleanPath);
+  return Boolean(ext && ext !== '.html');
 }
 
 async function injectRouteSeoAndPreRender(
@@ -438,18 +518,39 @@ async function startServer(): Promise<void> {
     );
   });
 
+  // Explicit Brand, Manifest & Social Asset Routing (works consistently across dev and prod)
+  for (const asset of PUBLIC_BRAND_ASSETS) {
+    app.get(asset.route, (_req, res) => {
+      const distAssetPath = path.join(RUNTIME.distDir, asset.file);
+      const publicAssetPath = path.resolve(process.cwd(), 'public', asset.file);
+      const targetPath =
+        IS_PROD && fs.existsSync(distAssetPath)
+          ? distAssetPath
+          : fs.existsSync(publicAssetPath)
+            ? publicAssetPath
+            : null;
+      if (!targetPath) {
+        res.status(404).type('text/plain').send('Asset not found');
+        return;
+      }
+      res.setHeader('Content-Type', asset.contentType);
+      res.setHeader('Cache-Control', asset.cacheControl);
+      res.sendFile(targetPath);
+    });
+  }
+
   // Persistent / Cached Thumbnail Serving
   app.get('/thumbnails/:filename', async (req, res) => {
     const raw = req.params.filename;
     if (!raw.endsWith('.png')) {
-      res.status(404).send('Not found');
+      res.status(404).type('text/plain').send('Not found');
       return;
     }
     let safeSlug: string;
     try {
       safeSlug = validateSlug(raw.slice(0, -4));
     } catch {
-      res.status(400).send('Invalid thumbnail name');
+      res.status(400).type('text/plain').send('Invalid thumbnail name');
       return;
     }
 
@@ -464,7 +565,7 @@ async function startServer(): Promise<void> {
 
       const record = await getThumbnailDataBySlug(safeSlug);
       if (!record) {
-        res.status(404).send('Thumbnail not found');
+        res.status(404).type('text/plain').send('Thumbnail not found');
         return;
       }
 
@@ -480,7 +581,7 @@ async function startServer(): Promise<void> {
       res.send(pngBuffer);
     } catch (err) {
       console.error('Thumbnail serve error:', err);
-      res.status(500).send('Error serving thumbnail');
+      res.status(500).type('text/plain').send('Error serving thumbnail');
     }
   });
 
@@ -687,14 +788,14 @@ ${urlsXml}
     }
   });
 
-  // Real-time Server-Sent Events stream for newly published/updated public posts only
+  // Real-time Server-Sent Events stream for newly published/updated public posts and active ads
   app.get('/api/posts/stream', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
-    res.write(': connected\n\n');
+    res.write('retry: 3000\n: connected\n\n');
     activeSseClients.add(res);
 
     const unsubscribe = subscribePublicPostEvents((event) => {
@@ -713,7 +814,7 @@ ${urlsXml}
         unsubscribe();
         activeSseClients.delete(res);
       }
-    }, 25000);
+    }, 20000);
 
     req.on('close', () => {
       clearInterval(heartbeat);
@@ -1427,7 +1528,28 @@ ${urlsXml}
 
   // ---------------- Frontend Serving & Dynamic Post SEO ----------------
 
+  // Normalize trailing slashes on canonical page routes cleanly (301 redirect)
+  app.get('*', (req, res, next) => {
+    if (
+      req.path.length > 1 &&
+      req.path.endsWith('/') &&
+      !req.path.startsWith('/api/') &&
+      !req.path.startsWith('/@') &&
+      !isMissingStaticAssetRequest(req.path)
+    ) {
+      const trimmedPath = req.path.replace(/\/+$/, '') || '/';
+      const qIndex = req.originalUrl.indexOf('?');
+      const query = qIndex >= 0 ? req.originalUrl.slice(qIndex) : '';
+      res.redirect(301, `${trimmedPath}${query}`);
+      return;
+    }
+    next();
+  });
+
   if (!IS_PROD) {
+    const publicDir = path.resolve(process.cwd(), 'public');
+    app.use('/static-data', express.static(path.join(publicDir, 'static-data'), { index: false }));
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -1435,9 +1557,13 @@ ${urlsXml}
     });
     app.use(vite.middlewares);
 
-    app.use('*', async (req, res, next) => {
+    app.get('*', async (req, res, next) => {
       if (req.originalUrl.startsWith('/api/') || req.originalUrl.startsWith('/thumbnails/')) {
         next();
+        return;
+      }
+      if (isMissingStaticAssetRequest(req.originalUrl)) {
+        res.status(404).type('text/plain').send('Not found');
         return;
       }
       try {
@@ -1465,7 +1591,7 @@ ${urlsXml}
           }
         }
 
-        res.status(responseStatus).set({ 'Content-Type': 'text/html' }).end(template);
+        res.status(responseStatus).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(template);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
         next(err);
@@ -1486,6 +1612,10 @@ ${urlsXml}
     app.use(express.static(distDir, { index: false }));
 
     app.get('*', async (req, res) => {
+      if (isMissingStaticAssetRequest(req.originalUrl)) {
+        res.status(404).type('text/plain').send('Not found');
+        return;
+      }
       try {
         const indexPath = path.join(distDir, 'index.html');
         let html = fs.readFileSync(indexPath, 'utf-8');
@@ -1513,12 +1643,12 @@ ${urlsXml}
         res
           .status(responseStatus)
           .set({
-            'Content-Type': 'text/html',
+            'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-cache',
           })
           .send(html);
       } catch {
-        res.status(500).send('Frontend build not found. Run npm run build first.');
+        res.status(500).type('text/plain').send('Frontend build not found. Run npm run build first.');
       }
     });
   }

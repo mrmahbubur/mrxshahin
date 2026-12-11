@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronLeft, ChevronRight, RefreshCw, Search, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   categoryToSlug,
   fetchAdsWithFallback,
@@ -170,19 +170,54 @@ export function HomePage({
     void loadAds();
   }, [loadAds]);
 
-  // Real-time live inclusion of newly published, edited, or removed posts and ads via SSE
+  const loadDataRef = useRef(loadData);
+  const loadAdsRef = useRef(loadAds);
+  const viewStateRef = useRef({
+    selectedCategory,
+    activeSearch,
+    page,
+    categories,
+  });
+
+  useEffect(() => {
+    loadDataRef.current = loadData;
+  }, [loadData]);
+
+  useEffect(() => {
+    loadAdsRef.current = loadAds;
+  }, [loadAds]);
+
+  useEffect(() => {
+    viewStateRef.current = {
+      selectedCategory,
+      activeSearch,
+      page,
+      categories,
+    };
+  }, [selectedCategory, activeSearch, page, categories]);
+
+  // Persistent real-time SSE subscription across filter, search, and pagination changes
   useEffect(() => {
     if (typeof window === 'undefined' || typeof EventSource === 'undefined' || isStaticMode()) {
       return;
     }
 
     let hasOpenedOnce = false;
+    let syncDebounce: ReturnType<typeof setTimeout> | null = null;
     const source = new EventSource(withBase('/api/posts/stream'));
+
+    const scheduleSilentSync = () => {
+      if (syncDebounce) clearTimeout(syncDebounce);
+      syncDebounce = setTimeout(() => {
+        syncDebounce = null;
+        void loadDataRef.current({ silent: true });
+      }, 250);
+    };
 
     source.onopen = () => {
       if (hasOpenedOnce) {
-        void loadData({ silent: true });
-        void loadAds();
+        void loadDataRef.current({ silent: true });
+        void loadAdsRef.current();
       }
       hasOpenedOnce = true;
     };
@@ -192,20 +227,20 @@ export function HomePage({
         const payload = JSON.parse(ev.data) as { post?: PublicPostSummary };
         const incoming = payload.post;
         if (incoming) {
-          setTotalPosts((prev) => prev + 1);
           setRecentDispatches((prev) => {
             if (prev.some((p) => p.id === incoming.id)) return prev;
             return [incoming, ...prev].slice(0, 5);
           });
+          const { selectedCategory: curCat, activeSearch: curSearch, page: curPage, categories: curCats } =
+            viewStateRef.current;
           const resolvedTargetCategory =
-            selectedCategory === 'all'
-              ? 'all'
-              : resolveCategoryFromParam(selectedCategory, categories);
+            curCat === 'all' ? 'all' : resolveCategoryFromParam(curCat, curCats);
           const matchesCategory =
             resolvedTargetCategory === 'all' || incoming.category === resolvedTargetCategory;
-          if (matchesCategory && !activeSearch && page === 1) {
+          if (matchesCategory && !curSearch && curPage === 1) {
             setPosts((prev) => {
               if (prev.some((p) => p.id === incoming.id)) return prev;
+              setTotalPosts((count) => count + 1);
               return [incoming, ...prev].slice(0, 9);
             });
           }
@@ -213,25 +248,42 @@ export function HomePage({
       } catch {
         // ignore malformed SSE JSON
       }
-      void loadData({ silent: true });
+      scheduleSilentSync();
     };
 
-    const handleUpdated = () => {
-      void loadData({ silent: true });
+    const handleUpdated = (ev: MessageEvent) => {
+      try {
+        const payload = JSON.parse(ev.data) as { post?: PublicPostSummary };
+        const incoming = payload.post;
+        if (incoming) {
+          setPosts((prev) => prev.map((p) => (p.id === incoming.id ? { ...p, ...incoming } : p)));
+          setRecentDispatches((prev) =>
+            prev.map((p) => (p.id === incoming.id ? { ...p, ...incoming } : p))
+          );
+        }
+      } catch {
+        // ignore malformed SSE JSON
+      }
+      scheduleSilentSync();
     };
 
     const handleDeleted = (ev: MessageEvent) => {
       try {
         const payload = JSON.parse(ev.data) as { id?: number };
         if (typeof payload.id === 'number') {
-          setTotalPosts((prev) => Math.max(0, prev - 1));
-          setPosts((prev) => prev.filter((p) => p.id !== payload.id));
+          setPosts((prev) => {
+            const existed = prev.some((p) => p.id === payload.id);
+            if (existed) {
+              setTotalPosts((count) => Math.max(0, count - 1));
+            }
+            return prev.filter((p) => p.id !== payload.id);
+          });
           setRecentDispatches((prev) => prev.filter((p) => p.id !== payload.id));
         }
       } catch {
         // ignore malformed SSE JSON
       }
-      void loadData({ silent: true });
+      scheduleSilentSync();
     };
 
     const handleAdsUpdated = (ev: MessageEvent) => {
@@ -244,7 +296,7 @@ export function HomePage({
       } catch {
         // ignore malformed SSE JSON
       }
-      void loadAds();
+      void loadAdsRef.current();
     };
 
     source.addEventListener('post:published', handlePublished as EventListener);
@@ -254,16 +306,17 @@ export function HomePage({
 
     const syncTimer = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void loadData({ silent: true });
-        void loadAds();
+        void loadDataRef.current({ silent: true });
+        void loadAdsRef.current();
       }
     }, 45_000);
 
     return () => {
+      if (syncDebounce) clearTimeout(syncDebounce);
       clearInterval(syncTimer);
       source.close();
     };
-  }, [loadData, loadAds, selectedCategory, activeSearch, page]);
+  }, []);
 
   // Debounce search input & sync URL query cleanly
   useEffect(() => {

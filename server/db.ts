@@ -717,14 +717,31 @@ export async function deleteDeadHubSiteIfUnused(id: number): Promise<boolean> {
   if (postsCount > 0) return false;
   if (pgPool) {
     const res = await pgPool.query(
-      "DELETE FROM sites WHERE id = $1 AND source = 'hub' AND last_status = 'error'",
+      "DELETE FROM sites WHERE id = $1 AND source = 'hub'",
       [id]
     );
     return (res.rowCount ?? 0) > 0;
   }
   const res = sqliteDb!
-    .prepare("DELETE FROM sites WHERE id = ? AND source = 'hub' AND last_status = 'error'")
+    .prepare("DELETE FROM sites WHERE id = ? AND source = 'hub'")
     .run(id);
+  return res.changes > 0;
+}
+
+export async function deactivateRemovedHubSite(id: number, reason: string): Promise<boolean> {
+  const ts = nowIso();
+  if (pgPool) {
+    const res = await pgPool.query(
+      "UPDATE sites SET active = FALSE, last_checked_at = $1, last_status = 'error', last_error = $2 WHERE id = $3 AND source = 'hub' AND active = TRUE",
+      [ts, reason, id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+  const res = sqliteDb!
+    .prepare(
+      "UPDATE sites SET active = 0, last_checked_at = ?, last_status = 'error', last_error = ? WHERE id = ? AND source = 'hub' AND active = 1"
+    )
+    .run(ts, reason, id);
   return res.changes > 0;
 }
 

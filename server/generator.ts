@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import {
   addLog,
   createPost,
@@ -8,10 +8,15 @@ import {
   getSiteById,
   updatePost,
 } from './db.ts';
-import { getGeminiApiKey } from './env.ts';
 import { emitPublicPostPublished, emitPublicPostUpdated } from './events.ts';
+import {
+  generateStructuredJson,
+  getGeminiPipelineHealth,
+  hasAvailableGeminiTextModel,
+} from './geminiClient.ts';
 import { sanitizePostHtml, slugify } from './security.ts';
 import {
+  countWords,
   escapeHtmlText,
   estimateReadingTime,
   extractPlainText,
@@ -24,6 +29,8 @@ import {
 import { generatePostThumbnail } from './thumbnails.ts';
 import type { ChangeReport, PostRecord, PostStatus } from './types.ts';
 
+export { getGeminiPipelineHealth, hasAvailableGeminiTextModel };
+
 interface GeneratedArticlePayload {
   title: string;
   slug: string;
@@ -31,21 +38,6 @@ interface GeneratedArticlePayload {
   summary: string;
   tags: string[];
   contentHtml: string;
-}
-
-function getAiClient(): GoogleGenAI {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
 }
 
 function resolveEditorialCategory(siteName: string, report?: ChangeReport): string {
@@ -121,30 +113,6 @@ OUTPUT REQUIREMENTS:
 - summary: Exactly 2 crisp sentences summarizing the update for the post card.
 - tags: 3 to 5 relevant lowercase tags.
 - contentHtml: Complete sanitized-ready editorial HTML body.`;
-}
-
-function isTransientAiError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  const errName = err instanceof Error ? err.name : '';
-  return (
-    errName === 'AbortError' ||
-    errName === 'TimeoutError' ||
-    msg.includes('500') ||
-    msg.includes('502') ||
-    msg.includes('503') ||
-    msg.includes('504') ||
-    msg.includes('429') ||
-    msg.includes('unavailable') ||
-    msg.includes('high demand') ||
-    msg.includes('quota') ||
-    msg.includes('rate limit') ||
-    msg.includes('aborted') ||
-    msg.includes('timeout') ||
-    msg.includes('etimedout') ||
-    msg.includes('econnreset') ||
-    msg.includes('fetch failed') ||
-    msg.includes('not configured')
-  );
 }
 
 function formatShortDateText(rawDate: string): string {
@@ -385,194 +353,105 @@ function buildGroundedFallbackArticle(report: ChangeReport): GeneratedArticlePay
   };
 }
 
-const TEXT_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
-const modelCooldownUntil: Record<string, number> = {};
-let geminiTextQueue: Promise<void> = Promise.resolve();
-let lastGeminiTextCallAt = 0;
-
-function scheduleGeminiTextCall<T>(task: () => Promise<T>): Promise<T> {
-  const run = geminiTextQueue.then(async () => {
-    const elapsed = Date.now() - lastGeminiTextCallAt;
-    const minSpacingMs = 1600;
-    if (elapsed < minSpacingMs) {
-      await new Promise((r) => setTimeout(r, minSpacingMs - elapsed));
-    }
-    lastGeminiTextCallAt = Date.now();
-    return task();
-  });
-  geminiTextQueue = run.then(
-    () => undefined,
-    () => undefined
+export function isFallbackAuthoredHtml(contentHtml: string): boolean {
+  return (
+    contentHtml.includes(
+      'M R S Auto Blog continuously tracks new features, blog posts, apps, and channels across'
+    ) && contentHtml.includes('<h2>What You Can Explore</h2>')
   );
-  return run;
 }
 
-function summarizeAiError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (raw.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw) as { error?: { message?: string } };
-      if (parsed?.error?.message) {
-        return parsed.error.message.split('\n')[0].slice(0, 180);
-      }
-    } catch {
-      // ignore non-JSON
-    }
-  }
-  return raw.split('\n')[0].slice(0, 180);
-}
-
-function extractRetryWaitMs(err: unknown): number | null {
-  const raw = err instanceof Error ? err.message : String(err);
-  const match = raw.match(/retryDelay["']?\s*:\s*["']?(\d+(?:\.\d+)?)s/i);
-  if (!match) return null;
-  const sec = Number(match[1]);
-  if (!Number.isFinite(sec) || sec <= 0) return null;
-  return Math.min(8000, Math.ceil(sec * 1000));
-}
-
-async function callGeminiForArticle(
+function normalizeGeneratedArticle(
+  parsed: Partial<GeneratedArticlePayload>,
   report: ChangeReport
-): Promise<{ article: GeneratedArticlePayload; usedAiAuthoring: boolean; fallbackReason?: string }> {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
-    return {
-      article: buildGroundedFallbackArticle(report),
-      usedAiAuthoring: false,
-      fallbackReason: 'GEMINI_API_KEY not configured',
-    };
-  }
-
-  const availableModels = TEXT_MODELS.filter((m) => Date.now() >= (modelCooldownUntil[m] ?? 0));
-  if (availableModels.length === 0) {
-    return {
-      article: buildGroundedFallbackArticle(report),
-      usedAiAuthoring: false,
-      fallbackReason: 'Gemini text models in temporary RPM cooldown; grounded authoring active',
-    };
-  }
-
-  const ai = getAiClient();
-  const prompt = buildGenerationPrompt(report);
-  let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-  let lastErr: unknown;
-
-  for (let i = 0; i < availableModels.length; i++) {
-    const model = availableModels[i];
-    const thinkingLevel = model === 'gemini-3.5-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
-    try {
-      response = await scheduleGeminiTextCall(() =>
-        ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            abortSignal: AbortSignal.timeout(18000),
-            thinkingConfig: { thinkingLevel },
-            systemInstruction:
-              'You are an objective editorial technology journalist. Never fabricate metrics, features, or quotes. Output valid JSON matching the requested schema.',
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                slug: { type: Type.STRING },
-                metaDescription: { type: Type.STRING },
-                summary: { type: Type.STRING },
-                tags: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                contentHtml: { type: Type.STRING },
-              },
-              required: ['title', 'slug', 'metaDescription', 'summary', 'tags', 'contentHtml'],
-            },
-          },
-        })
-      );
-      break;
-    } catch (err) {
-      lastErr = err;
-      if (!isTransientAiError(err)) {
-        throw err;
-      }
-      const rawLower = (err instanceof Error ? err.message : String(err)).toLowerCase();
-      if (rawLower.includes('limit: 0') || rawLower.includes('403') || rawLower.includes('permission')) {
-        modelCooldownUntil[model] = Date.now() + 60 * 60 * 1000;
-      } else if (
-        rawLower.includes('429') ||
-        rawLower.includes('quota') ||
-        rawLower.includes('resource_exhausted')
-      ) {
-        modelCooldownUntil[model] = Date.now() + 60 * 1000;
-      } else if (rawLower.includes('aborted') || rawLower.includes('timeout')) {
-        modelCooldownUntil[model] = Date.now() + 20 * 1000;
-      }
-      if (i < availableModels.length - 1) {
-        const retryWait = extractRetryWaitMs(err) ?? 1200;
-        await new Promise((r) => setTimeout(r, retryWait));
-      }
-    }
-  }
-
-  if (!response) {
-    const reason = summarizeAiError(lastErr || 'Gemini unavailable');
-    return {
-      article: buildGroundedFallbackArticle(report),
-      usedAiAuthoring: false,
-      fallbackReason: reason,
-    };
-  }
-
-  const rawText = response.text?.trim();
-  if (!rawText) {
-    return {
-      article: buildGroundedFallbackArticle(report),
-      usedAiAuthoring: false,
-      fallbackReason: 'Gemini returned an empty response',
-    };
-  }
-
-  let parsed: Partial<GeneratedArticlePayload>;
-  try {
-    parsed = JSON.parse(rawText) as Partial<GeneratedArticlePayload>;
-  } catch {
-    return {
-      article: buildGroundedFallbackArticle(report),
-      usedAiAuthoring: false,
-      fallbackReason: 'Gemini returned invalid JSON payload',
-    };
-  }
-
+): GeneratedArticlePayload | null {
   if (!parsed.title || !parsed.contentHtml) {
-    return {
-      article: buildGroundedFallbackArticle(report),
-      usedAiAuthoring: false,
-      fallbackReason: 'Gemini JSON response missing required fields',
-    };
+    return null;
+  }
+  const cleanHtml = sanitizePostHtml(String(parsed.contentHtml));
+  const plainText = extractPlainText(cleanHtml);
+  if (plainText.length < 140 || countWords(plainText) < 24) {
+    return null;
   }
 
   const cleanAiTitle = formatEditorialTitle(String(parsed.title), 96);
-  const cleanAiSummary = formatSummaryText(
-    String(parsed.summary || parsed.metaDescription || cleanAiTitle),
-    285
-  ) || `${cleanAiTitle}.`;
+  const cleanAiSummary =
+    formatSummaryText(
+      String(parsed.summary || parsed.metaDescription || cleanAiTitle),
+      285
+    ) || `${cleanAiTitle}.`;
   const cleanAiMeta = formatMetaDescription(
     String(parsed.metaDescription || cleanAiSummary || cleanAiTitle),
     158
   );
 
   return {
-    usedAiAuthoring: true,
-    article: {
-      title: cleanAiTitle,
-      slug: slugify(parsed.slug || cleanAiTitle),
-      metaDescription: cleanAiMeta,
-      summary: cleanAiSummary,
-      tags: Array.isArray(parsed.tags)
-        ? parsed.tags.map((t) => normalizeSpaces(String(t)).toLowerCase()).filter(Boolean).slice(0, 6)
-        : [slugify(report.siteName)],
-      contentHtml: sanitizePostHtml(String(parsed.contentHtml)),
+    title: cleanAiTitle,
+    slug: slugify(parsed.slug || cleanAiTitle),
+    metaDescription: cleanAiMeta,
+    summary: cleanAiSummary,
+    tags: Array.isArray(parsed.tags)
+      ? parsed.tags
+          .map((t) => normalizeSpaces(String(t)).toLowerCase())
+          .filter(Boolean)
+          .slice(0, 6)
+      : [slugify(report.siteName)],
+    contentHtml: cleanHtml,
+  };
+}
+
+async function callGeminiForArticle(
+  report: ChangeReport
+): Promise<{
+  article: GeneratedArticlePayload;
+  usedAiAuthoring: boolean;
+  modelUsed?: string;
+  fallbackReason?: string;
+}> {
+  const prompt = buildGenerationPrompt(report);
+  const result = await generateStructuredJson<Partial<GeneratedArticlePayload>>({
+    contents: prompt,
+    timeoutMs: 18_000,
+    systemInstruction:
+      'You are an objective editorial technology journalist. Never fabricate metrics, features, or quotes. Output valid JSON matching the requested schema.',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING },
+        slug: { type: Type.STRING },
+        metaDescription: { type: Type.STRING },
+        summary: { type: Type.STRING },
+        tags: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        contentHtml: { type: Type.STRING },
+      },
+      required: ['title', 'slug', 'metaDescription', 'summary', 'tags', 'contentHtml'],
     },
+  });
+
+  if (!result.ok) {
+    return {
+      article: buildGroundedFallbackArticle(report),
+      usedAiAuthoring: false,
+      fallbackReason: result.reason,
+    };
+  }
+
+  const normalized = normalizeGeneratedArticle(result.data, report);
+  if (!normalized) {
+    return {
+      article: buildGroundedFallbackArticle(report),
+      usedAiAuthoring: false,
+      fallbackReason: `Gemini (${result.model}) returned incomplete article fields or insufficient body copy`,
+    };
+  }
+
+  return {
+    usedAiAuthoring: true,
+    modelUsed: result.model,
+    article: normalized,
   };
 }
 

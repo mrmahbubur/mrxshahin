@@ -32,8 +32,13 @@ const RESERVED_ROUTE_PREFIXES = [
   '/rss.xml',
   '/favicon.ico',
   '/favicon.svg',
+  '/favicon-32x32.png',
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
   '/site.webmanifest',
   '/og-cover.png',
+  '/docs',
   '/assets',
   '/src',
 ];

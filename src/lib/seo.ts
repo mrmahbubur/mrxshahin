@@ -96,6 +96,7 @@ export function updateClientSeo(input: ClientSeoInput): void {
   upsertMeta('property', 'og:description', input.description);
   upsertMeta('property', 'og:url', canonicalUrl);
   upsertMeta('property', 'og:image', imageUrl);
+  upsertMeta('property', 'og:image:type', 'image/png');
   upsertMeta('property', 'og:image:width', input.imageWidth || '1200');
   upsertMeta('property', 'og:image:height', input.imageHeight || '630');
   upsertMeta('property', 'og:image:alt', imageAlt);

@@ -168,6 +168,7 @@ export type AiDirectiveAction =
   | 'heal_thumbnails'
   | 'promote_ready_drafts'
   | 'repair_post_metadata'
+  | 'upgrade_fallback_posts'
   | 'verify_ads'
   | 'prune_logs';
 

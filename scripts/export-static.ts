@@ -325,7 +325,7 @@ async function main(): Promise<void> {
     ]) {
       const srcPublic = path.resolve(process.cwd(), 'public', staticPublicFile);
       const destPublic = path.join(targetDir, staticPublicFile);
-      if (fs.existsSync(srcPublic) && !fs.existsSync(destPublic)) {
+      if (fs.existsSync(srcPublic)) {
         fs.copyFileSync(srcPublic, destPublic);
       }
     }
