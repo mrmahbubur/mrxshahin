@@ -243,6 +243,21 @@ export async function buildFallbackThumbnailPng(
   }
 }
 
+function summarizeThumbnailError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string; code?: number; status?: string } };
+      if (parsed?.error?.message) {
+        return parsed.error.message.split('\n')[0].slice(0, 180);
+      }
+    } catch {
+      // ignore non-JSON message
+    }
+  }
+  return raw.split('\n')[0].slice(0, 180);
+}
+
 let imageModelCooldownUntil = 0;
 
 export async function generatePostThumbnail(options: {
@@ -251,10 +266,17 @@ export async function generatePostThumbnail(options: {
   slug: string;
   themeColor?: string | null;
   sourceImageUrl?: string | null;
-}): Promise<{ buffer: Buffer; usedAiImage: boolean; fallbackReason?: string }> {
+  sourceImageUrls?: string[];
+}): Promise<{
+  buffer: Buffer;
+  usedAiImage: boolean;
+  source: 'ai-image' | 'live-og-image' | 'studio-svg';
+  fallbackReason?: string;
+}> {
   const ai = getAiClient();
   let baseImageBuffer: Buffer | null = null;
   let usedAiImage = false;
+  let source: 'ai-image' | 'live-og-image' | 'studio-svg' = 'studio-svg';
   let fallbackReason: string | undefined;
 
   // Tier 1: Gemini Image Generation (respects automatic cooldown after quota/permission error)
@@ -278,6 +300,7 @@ export async function generatePostThumbnail(options: {
         if (part.inlineData?.data) {
           baseImageBuffer = Buffer.from(part.inlineData.data, 'base64');
           usedAiImage = true;
+          source = 'ai-image';
           break;
         }
       }
@@ -286,23 +309,37 @@ export async function generatePostThumbnail(options: {
         fallbackReason = 'Gemini image response did not include inline image data';
       }
     } catch (err) {
-      fallbackReason = err instanceof Error ? err.message : String(err);
-      const lower = fallbackReason.toLowerCase();
-      if (lower.includes('429') || lower.includes('quota') || lower.includes('403') || lower.includes('permission')) {
+      fallbackReason = summarizeThumbnailError(err);
+      const rawLower = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      if (rawLower.includes('limit: 0') || rawLower.includes('403') || rawLower.includes('permission')) {
+        imageModelCooldownUntil = Date.now() + 60 * 60 * 1000;
+      } else if (rawLower.includes('429') || rawLower.includes('quota') || rawLower.includes('resource_exhausted')) {
         imageModelCooldownUntil = Date.now() + 15 * 60 * 1000;
       }
     }
   } else if (!ai) {
     fallbackReason = 'GEMINI_API_KEY not configured';
   } else {
-    fallbackReason = 'AI image model in cooldown after quota/tier limit; using live OG/bespoke studio artwork';
+    fallbackReason = 'AI image tier unavailable/cooldown; using live OG or studio artwork';
   }
 
-  // Tier 2: Source site's verified OG/hero image when AI image generation is unavailable
-  if (!baseImageBuffer && options.sourceImageUrl) {
-    const sourceImg = await fetchSafeSourceImageBuffer(options.sourceImageUrl);
-    if (sourceImg) {
-      baseImageBuffer = sourceImg;
+  // Tier 2: Source site's verified OG/hero image candidates
+  const candidateImages = Array.from(
+    new Set(
+      [...(options.sourceImageUrls || []), options.sourceImageUrl || '']
+        .map((u) => u.trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 4);
+
+  if (!baseImageBuffer && candidateImages.length > 0) {
+    for (const candidateUrl of candidateImages) {
+      const sourceImg = await fetchSafeSourceImageBuffer(candidateUrl);
+      if (sourceImg) {
+        baseImageBuffer = sourceImg;
+        source = 'live-og-image';
+        break;
+      }
     }
   }
 
@@ -316,15 +353,21 @@ export async function generatePostThumbnail(options: {
         .png({ compressionLevel: 8 })
         .toBuffer();
       saveThumbnailToDiskCache(options.slug, finalPng);
-      return { buffer: finalPng, usedAiImage, fallbackReason: usedAiImage ? undefined : fallbackReason };
+      return {
+        buffer: finalPng,
+        usedAiImage,
+        source,
+        fallbackReason: usedAiImage ? undefined : fallbackReason,
+      };
     } catch (err) {
       usedAiImage = false;
-      fallbackReason = `Sharp composite failed on background image: ${err instanceof Error ? err.message : String(err)}`;
+      source = 'studio-svg';
+      fallbackReason = `Sharp composite failed on background image: ${summarizeThumbnailError(err)}`;
     }
   }
 
   // Tier 3/4: Guaranteed bespoke editorial SVG/PNG fallback
   const finalPng = await buildFallbackThumbnailPng(options.title, options.siteName, options.slug, options.themeColor);
   saveThumbnailToDiskCache(options.slug, finalPng);
-  return { buffer: finalPng, usedAiImage: false, fallbackReason };
+  return { buffer: finalPng, usedAiImage: false, source: 'studio-svg', fallbackReason };
 }

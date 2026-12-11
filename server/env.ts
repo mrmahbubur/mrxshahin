@@ -31,6 +31,9 @@ const RESERVED_ROUTE_PREFIXES = [
   '/sitemap.xml',
   '/rss.xml',
   '/favicon.ico',
+  '/favicon.svg',
+  '/site.webmanifest',
+  '/og-cover.png',
   '/assets',
   '/src',
 ];

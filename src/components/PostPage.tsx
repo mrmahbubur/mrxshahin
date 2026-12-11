@@ -9,6 +9,7 @@ import {
   toRouteHref,
   withBase,
 } from '../lib/paths';
+import { fitClientDescription, fitClientTitle, updateClientSeo } from '../lib/seo';
 import type { FullPost, PublicAd, PublicPostSummary } from '../types';
 import { SponsoredAdUnit } from './SponsoredAdUnit';
 import { ThumbnailImage } from './ThumbnailImage';
@@ -169,12 +170,35 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
           setPost(data.post);
           setRelated(data.related || []);
           setError(null);
-          document.title = `${data.post.title} – M R S Auto Blog`;
+          const postTitle = fitClientTitle(data.post.title);
+          const postDesc = fitClientDescription(data.post.metaDescription || data.post.summary);
+          updateClientSeo({
+            title: postTitle,
+            description: postDesc,
+            canonicalPath: `/post/${data.post.slug}`,
+            ogType: 'article',
+            imagePath: data.post.thumbnailUrl || `/thumbnails/${data.post.slug}.png`,
+            imageWidth: '1280',
+            imageHeight: '720',
+            imageAlt: data.post.title,
+            article: {
+              publishedTime: data.post.publishedAt,
+              modifiedTime: data.post.updatedAt,
+              section: data.post.category,
+              tags: data.post.tags,
+            },
+          });
         })
         .catch((err) => {
           if (cancelled) return;
           setError(err instanceof Error ? err.message : 'Unable to load dispatch');
           if (silent) setPost(null);
+          updateClientSeo({
+            title: 'Dispatch Not Found – M R S Auto Blog',
+            description: 'The requested article dispatch could not be found on M R S Auto Blog.',
+            canonicalPath: `/post/${slug}`,
+            robots: 'noindex, nofollow',
+          });
         })
         .finally(() => {
           if (!cancelled && !silent) setLoading(false);
@@ -478,9 +502,9 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
           )}
 
           <div className="space-y-3 border-t border-zinc-200 dark:border-zinc-800 pt-6 text-xs">
-            <h3 className="font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
+            <h2 className="font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
               Website
-            </h3>
+            </h2>
             <p className="font-medium text-zinc-900 dark:text-zinc-100">{post.category}</p>
             <a
               href={post.siteUrl}
@@ -495,9 +519,9 @@ export function PostPage({ slug, onNavigate }: PostPageProps) {
 
           {post.tags.length > 0 && (
             <div className="space-y-2 border-t border-zinc-200 dark:border-zinc-800 pt-6 text-xs">
-              <h3 className="font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
+              <h2 className="font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
                 Topics
-              </h3>
+              </h2>
               <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed">
                 {post.tags.map((t) => `#${t}`).join(' · ')}
               </p>

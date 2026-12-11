@@ -8,6 +8,7 @@ import {
   toRouteHref,
   withBase,
 } from '../lib/paths';
+import { updateClientSeo } from '../lib/seo';
 import type { CategoryCount, PublicAd } from '../types';
 import { SponsoredAdUnit } from './SponsoredAdUnit';
 
@@ -25,13 +26,37 @@ interface ArchiveStatsState {
   lastUpdatedIso: string;
 }
 
-const PAGE_TITLES: Record<LegalPageKind, string> = {
-  about: 'About Us – M R S Auto Blog',
-  privacy: 'Privacy Policy – M R S Auto Blog',
-  terms: 'Terms of Service – M R S Auto Blog',
-  disclosure: 'Affiliate Disclosure – M R S Auto Blog',
-  contact: 'Contact – M R S Auto Blog',
-  guides: 'Guides Template – M R S Auto Blog',
+const PAGE_SEO: Record<LegalPageKind, { title: string; description: string; path: string }> = {
+  about: {
+    title: 'About Us – M R S Auto Blog',
+    description: 'Learn how M R S Auto Blog monitors websites and publishes verified dispatches across AI tools, apps, streaming channels, and guides.',
+    path: '/about',
+  },
+  privacy: {
+    title: 'Privacy Policy – M R S Auto Blog',
+    description: 'Read the M R S Auto Blog Privacy Policy detailing minimal security telemetry, contact form handling, and outbound partner links.',
+    path: '/privacy',
+  },
+  terms: {
+    title: 'Terms of Service – M R S Auto Blog',
+    description: 'Review M R S Auto Blog Terms of Service covering live source attribution, partner disclosures, and acceptable publication use.',
+    path: '/terms',
+  },
+  disclosure: {
+    title: 'Affiliate Disclosure – M R S Auto Blog',
+    description: 'Transparent affiliate and advertising disclosure for M R S Auto Blog, explaining sponsored partner links, commissions, and editorial independence.',
+    path: '/disclosure',
+  },
+  contact: {
+    title: 'Contact – M R S Auto Blog',
+    description: 'Contact the M R S Auto Blog editorial desk for site corrections, source updates, syndication questions, or affiliate partnership inquiries.',
+    path: '/contact',
+  },
+  guides: {
+    title: 'Guides Template – M R S Auto Blog',
+    description: 'Reusable guide and comparison template for M R S Auto Blog with direct answers, step-by-step instructions, author attribution, and update dates.',
+    path: '/guides',
+  },
 };
 
 function formatDisplayDate(iso: string): string {
@@ -55,11 +80,12 @@ export function LegalPages({ kind, onNavigate }: LegalPageProps) {
   });
 
   useEffect(() => {
-    const previousTitle = document.title;
-    document.title = PAGE_TITLES[kind];
-    return () => {
-      document.title = previousTitle;
-    };
+    const seo = PAGE_SEO[kind];
+    updateClientSeo({
+      title: seo.title,
+      description: seo.description,
+      canonicalPath: seo.path,
+    });
   }, [kind]);
 
   useEffect(() => {

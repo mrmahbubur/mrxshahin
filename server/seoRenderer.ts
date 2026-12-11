@@ -1,6 +1,8 @@
 import {
   categoryToSlug,
+  countWords,
   escapeHtmlText,
+  extractPlainText,
   formatMetaDescription,
   truncateAtWordBoundary,
 } from './textUtils.ts';
@@ -39,8 +41,8 @@ export interface SeoSiteContext {
 }
 
 export type SeoPageInput =
-  | { kind: 'home'; posts: SeoPostItem[] }
-  | { kind: 'category'; category: string; posts: SeoPostItem[] }
+  | { kind: 'home'; posts: SeoPostItem[]; searchQuery?: string }
+  | { kind: 'category'; category: string; posts: SeoPostItem[]; searchQuery?: string }
   | { kind: 'post'; post: SeoPostItem; related: SeoPostItem[] }
   | { kind: 'about'; posts: SeoPostItem[] }
   | { kind: 'contact' }
@@ -388,20 +390,25 @@ export function renderSeoHtmlDocument(
   ctx: SeoSiteContext,
   page: SeoPageInput
 ): string {
-  const orgId = `${resolveAbsoluteUrl(ctx.baseUrl, '/')}#organization`;
-  const websiteId = `${resolveAbsoluteUrl(ctx.baseUrl, '/')}#website`;
+  const homeUrl = resolveAbsoluteUrl(ctx.baseUrl, '/');
+  const orgId = `${homeUrl}#organization`;
+  const websiteId = `${homeUrl}#website`;
   const defaultSocialImage = resolveAbsoluteUrl(ctx.baseUrl, '/og-cover.png');
 
   let title = `${SITE_NAME} – Website Updates & Tech Dispatches`;
   let description = fitMetaDescription(
     `Editorial archive tracking ${ctx.totalPosts} verified dispatches across ${ctx.categories.length} topics including AI features, software apps, streaming, and guides.`
   );
-  let canonicalUrl = resolveAbsoluteUrl(ctx.baseUrl, '/');
+  let canonicalUrl = homeUrl;
   let ogType: 'website' | 'article' = 'website';
   let ogImage = defaultSocialImage;
+  let ogImageAlt = `${SITE_NAME} – Website Updates & Tech Dispatches`;
   let imageWidth = '1200';
   let imageHeight = '630';
   let activeRoute = '/';
+  let robotsContent =
+    'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
+  let articleMetaTags = '';
   let ldObjects: Array<Record<string, unknown>> = [];
   let mainHtml = '';
 
@@ -409,7 +416,7 @@ export function renderSeoHtmlDocument(
     '@type': 'Organization',
     '@id': orgId,
     name: SITE_NAME,
-    url: resolveAbsoluteUrl(ctx.baseUrl, '/'),
+    url: homeUrl,
     sameAs: [OWNER_HUB_URL],
     logo: {
       '@type': 'ImageObject',
@@ -419,33 +426,43 @@ export function renderSeoHtmlDocument(
     },
   };
 
+  const websiteSchema = {
+    '@type': 'WebSite',
+    '@id': websiteId,
+    name: SITE_NAME,
+    url: homeUrl,
+    inLanguage: 'en-US',
+    publisher: { '@id': orgId },
+    potentialAction: {
+      '@type': 'SearchAction',
+      target: `${homeUrl}?q={search_term_string}`,
+      'query-input': 'required name=search_term_string',
+    },
+  };
+
   if (page.kind === 'home') {
     const visiblePosts = page.posts.slice(0, 9);
     const featured = visiblePosts[0] || null;
-    const h1Text = featured
-      ? featured.title
-      : 'Dispatches on product releases, web updates, and technical innovations';
+    const isSearch = Boolean(page.searchQuery?.trim());
+    if (isSearch) {
+      robotsContent = 'noindex, follow';
+      title = formatTitleWithBrand(`Search: ${page.searchQuery!.trim()}`);
+    }
+    const h1Text = isSearch
+      ? `Search results for "${page.searchQuery!.trim()}"`
+      : featured
+        ? featured.title
+        : 'Dispatches on product releases, web updates, and technical innovations';
 
     ldObjects = [
       organizationSchema,
-      {
-        '@type': 'WebSite',
-        '@id': websiteId,
-        name: SITE_NAME,
-        url: canonicalUrl,
-        description,
-        publisher: { '@id': orgId },
-        potentialAction: {
-          '@type': 'SearchAction',
-          target: `${canonicalUrl}?q={search_term_string}`,
-          'query-input': 'required name=search_term_string',
-        },
-      },
+      websiteSchema,
       {
         '@type': 'CollectionPage',
         url: canonicalUrl,
         name: title,
         description,
+        inLanguage: 'en-US',
         dateModified: ctx.lastUpdatedIso,
         isPartOf: { '@id': websiteId },
         mainEntity: {
@@ -465,9 +482,9 @@ export function renderSeoHtmlDocument(
         <section class="space-y-4 border-b border-zinc-200 dark:border-zinc-800 pb-8">
           <p class="text-xs font-semibold uppercase tracking-wider text-blue-700">${SITE_NAME} · ${ctx.totalPosts} Verified Dispatches · ${ctx.categories.length} Topics · ${ctx.totalSites} Monitored Sources</p>
           <h1 class="font-display text-3xl sm:text-4xl font-bold text-zinc-900 dark:text-zinc-50">${escapeHtmlText(h1Text)}</h1>
-          <p class="text-base text-zinc-600 dark:text-zinc-300">${escapeHtmlText(featured ? featured.summary : description)}</p>
+          <p class="text-base text-zinc-600 dark:text-zinc-300">${escapeHtmlText(featured && !isSearch ? featured.summary : description)}</p>
           <p class="text-xs text-zinc-500">Archive last updated: <time datetime="${escapeAttr(ctx.lastUpdatedIso)}">${escapeHtmlText(formatReadableDate(ctx.lastUpdatedIso))}</time></p>
-          ${featured ? `<p class="text-sm font-medium"><a href="${escapeAttr(resolveRouteHref(ctx, `/post/${featured.slug}`))}">Read Featured Dispatch</a></p>` : ''}
+          ${featured && !isSearch ? `<p class="text-sm font-medium"><a href="${escapeAttr(resolveRouteHref(ctx, `/post/${featured.slug}`))}">Read Featured Dispatch</a></p>` : ''}
         </section>
         ${buildCategoryLinksHtml(ctx)}
         <section aria-label="Latest Dispatches" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -478,17 +495,24 @@ export function renderSeoHtmlDocument(
   } else if (page.kind === 'category') {
     const catSlug = categoryToSlug(page.category);
     activeRoute = `/category/${catSlug}`;
+    const isSearch = Boolean(page.searchQuery?.trim());
+    if (isSearch) {
+      robotsContent = 'noindex, follow';
+    }
     title = formatTitleWithBrand(page.category);
+    const latestCategoryUpdate = page.posts[0]?.updatedAt || ctx.lastUpdatedIso;
     description = fitMetaDescription(
-      `Browse ${page.posts.length} verified dispatches in ${page.category} on ${SITE_NAME}, updated ${formatReadableDate(page.posts[0]?.updatedAt || ctx.lastUpdatedIso)}.`
+      `Browse ${page.posts.length} verified dispatches in ${page.category} on ${SITE_NAME}, updated ${formatReadableDate(latestCategoryUpdate)}.`
     );
     canonicalUrl = resolveAbsoluteUrl(ctx.baseUrl, activeRoute);
 
     ldObjects = [
+      organizationSchema,
+      websiteSchema,
       {
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: resolveAbsoluteUrl(ctx.baseUrl, '/') },
+          { '@type': 'ListItem', position: 1, name: 'Home', item: homeUrl },
           { '@type': 'ListItem', position: 2, name: page.category, item: canonicalUrl },
         ],
       },
@@ -497,7 +521,8 @@ export function renderSeoHtmlDocument(
         url: canonicalUrl,
         name: title,
         description,
-        dateModified: page.posts[0]?.updatedAt || ctx.lastUpdatedIso,
+        inLanguage: 'en-US',
+        dateModified: latestCategoryUpdate,
         isPartOf: { '@id': websiteId },
         mainEntity: {
           '@type': 'ItemList',
@@ -509,6 +534,27 @@ export function renderSeoHtmlDocument(
             name: p.title,
           })),
         },
+      },
+      {
+        '@type': 'FAQPage',
+        mainEntity: [
+          {
+            '@type': 'Question',
+            name: `How are ${page.category} dispatches created?`,
+            acceptedAnswer: {
+              '@type': 'Answer',
+              text: 'Dispatches are generated from live source snapshots, RSS/Atom feeds, sitemaps, and public repository notes when meaningful changes occur.',
+            },
+          },
+          {
+            '@type': 'Question',
+            name: 'How often is this topic archive updated?',
+            acceptedAnswer: {
+              '@type': 'Answer',
+              text: `Counts and timestamps reflect live database records; the latest update in ${page.category} was recorded on ${formatReadableDate(latestCategoryUpdate)}.`,
+            },
+          },
+        ],
       },
     ];
 
@@ -536,14 +582,30 @@ export function renderSeoHtmlDocument(
     canonicalUrl = resolveAbsoluteUrl(ctx.baseUrl, activeRoute);
     ogType = 'article';
     ogImage = resolveAbsoluteUrl(ctx.baseUrl, p.thumbnailUrl || `/thumbnails/${p.slug}.png`);
+    ogImageAlt = p.title;
     imageWidth = '1280';
     imageHeight = '720';
 
+    const wordCount = p.contentHtml
+      ? Math.max(80, countWords(extractPlainText(p.contentHtml)))
+      : p.readingTimeMinutes * 220;
+
+    articleMetaTags = [
+      `    <meta property="article:published_time" content="${escapeAttr(p.publishedAt)}" />`,
+      `    <meta property="article:modified_time" content="${escapeAttr(p.updatedAt)}" />`,
+      `    <meta property="article:section" content="${escapeAttr(p.category)}" />`,
+      ...p.tags
+        .slice(0, 6)
+        .map((tag) => `    <meta property="article:tag" content="${escapeAttr(tag)}" />`),
+    ].join('\n');
+
     ldObjects = [
+      organizationSchema,
+      websiteSchema,
       {
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: resolveAbsoluteUrl(ctx.baseUrl, '/') },
+          { '@type': 'ListItem', position: 1, name: 'Home', item: homeUrl },
           {
             '@type': 'ListItem',
             position: 2,
@@ -557,13 +619,28 @@ export function renderSeoHtmlDocument(
         '@type': 'BlogPosting',
         headline: p.title,
         description,
-        image: ogImage,
+        image: {
+          '@type': 'ImageObject',
+          url: ogImage,
+          width: 1280,
+          height: 720,
+        },
         url: canonicalUrl,
-        mainEntityOfPage: canonicalUrl,
+        mainEntityOfPage: {
+          '@type': 'WebPage',
+          '@id': canonicalUrl,
+        },
+        inLanguage: 'en-US',
+        isAccessibleForFree: true,
+        articleSection: p.category,
+        keywords: p.tags.join(', '),
+        wordCount,
+        timeRequired: `PT${Math.max(1, p.readingTimeMinutes)}M`,
         datePublished: p.publishedAt,
         dateModified: p.updatedAt,
-        author: { '@type': 'Organization', name: SITE_NAME },
-        publisher: organizationSchema,
+        author: { '@id': orgId },
+        publisher: { '@id': orgId },
+        isPartOf: { '@id': websiteId },
         about: {
           '@type': 'WebSite',
           name: p.siteName,
@@ -672,10 +749,12 @@ export function renderSeoHtmlDocument(
     canonicalUrl = resolveAbsoluteUrl(ctx.baseUrl, activeRoute);
 
     ldObjects = [
+      organizationSchema,
+      websiteSchema,
       {
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: resolveAbsoluteUrl(ctx.baseUrl, '/') },
+          { '@type': 'ListItem', position: 1, name: 'Home', item: homeUrl },
           { '@type': 'ListItem', position: 2, name: meta.title.replace(` – ${SITE_NAME}`, ''), item: canonicalUrl },
         ],
       },
@@ -684,6 +763,7 @@ export function renderSeoHtmlDocument(
         url: canonicalUrl,
         name: meta.title,
         description: meta.desc,
+        inLanguage: 'en-US',
         dateModified: ctx.lastUpdatedIso,
         isPartOf: { '@id': websiteId },
       },
@@ -700,9 +780,10 @@ export function renderSeoHtmlDocument(
   const metaBlock = `
     <title>${escapeAttr(title)}</title>
     <meta name="description" content="${escapeAttr(description)}" />
-    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="robots" content="${escapeAttr(robotsContent)}" />
     <link rel="canonical" href="${escapeAttr(canonicalUrl)}" />
     <meta property="og:type" content="${ogType}" />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:site_name" content="${SITE_NAME}" />
     <meta property="og:title" content="${escapeAttr(title)}" />
     <meta property="og:description" content="${escapeAttr(description)}" />
@@ -711,16 +792,18 @@ export function renderSeoHtmlDocument(
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="${imageWidth}" />
     <meta property="og:image:height" content="${imageHeight}" />
-    <meta name="twitter:card" content="summary_large_image" />
+    <meta property="og:image:alt" content="${escapeAttr(ogImageAlt)}" />
+${articleMetaTags ? `${articleMetaTags}\n` : ''}    <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeAttr(title)}" />
     <meta name="twitter:description" content="${escapeAttr(description)}" />
     <meta name="twitter:image" content="${escapeAttr(ogImage)}" />
+    <meta name="twitter:image:alt" content="${escapeAttr(ogImageAlt)}" />
     <script type="application/ld+json">${ldJson}</script>`;
 
   const cleanedHead = templateHtml
     .replace(/<title>[\s\S]*?<\/title>/gi, '')
     .replace(/<meta\s+[^>]*name=["'](?:description|robots)["'][^>]*>/gi, '')
-    .replace(/<meta\s+[^>]*property=["']og:[^"']*["'][^>]*>/gi, '')
+    .replace(/<meta\s+[^>]*property=["'](?:og|article):[^"']*["'][^>]*>/gi, '')
     .replace(/<meta\s+[^>]*name=["']twitter:[^"']*["'][^>]*>/gi, '')
     .replace(/<link\s+[^>]*rel=["']canonical["'][^>]*>/gi, '')
     .replace(/<script\s+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, '')

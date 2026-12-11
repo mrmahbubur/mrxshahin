@@ -385,7 +385,51 @@ function buildGroundedFallbackArticle(report: ChangeReport): GeneratedArticlePay
   };
 }
 
-let textModelCooldownUntil = 0;
+const TEXT_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+const modelCooldownUntil: Record<string, number> = {};
+let geminiTextQueue: Promise<void> = Promise.resolve();
+let lastGeminiTextCallAt = 0;
+
+function scheduleGeminiTextCall<T>(task: () => Promise<T>): Promise<T> {
+  const run = geminiTextQueue.then(async () => {
+    const elapsed = Date.now() - lastGeminiTextCallAt;
+    const minSpacingMs = 1600;
+    if (elapsed < minSpacingMs) {
+      await new Promise((r) => setTimeout(r, minSpacingMs - elapsed));
+    }
+    lastGeminiTextCallAt = Date.now();
+    return task();
+  });
+  geminiTextQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+function summarizeAiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } };
+      if (parsed?.error?.message) {
+        return parsed.error.message.split('\n')[0].slice(0, 180);
+      }
+    } catch {
+      // ignore non-JSON
+    }
+  }
+  return raw.split('\n')[0].slice(0, 180);
+}
+
+function extractRetryWaitMs(err: unknown): number | null {
+  const raw = err instanceof Error ? err.message : String(err);
+  const match = raw.match(/retryDelay["']?\s*:\s*["']?(\d+(?:\.\d+)?)s/i);
+  if (!match) return null;
+  const sec = Number(match[1]);
+  if (!Number.isFinite(sec) || sec <= 0) return null;
+  return Math.min(8000, Math.ceil(sec * 1000));
+}
 
 async function callGeminiForArticle(
   report: ChangeReport
@@ -399,77 +443,79 @@ async function callGeminiForArticle(
     };
   }
 
-  if (Date.now() < textModelCooldownUntil) {
+  const availableModels = TEXT_MODELS.filter((m) => Date.now() >= (modelCooldownUntil[m] ?? 0));
+  if (availableModels.length === 0) {
     return {
       article: buildGroundedFallbackArticle(report),
       usedAiAuthoring: false,
-      fallbackReason: 'Gemini text model in automatic quota cooldown; grounded authoring active',
+      fallbackReason: 'Gemini text models in temporary RPM cooldown; grounded authoring active',
     };
   }
 
   const ai = getAiClient();
   const prompt = buildGenerationPrompt(report);
-  const models = [
-    'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
-  ];
   let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
   let lastErr: unknown;
 
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    const thinkingLevel = model === 'gemini-3.1-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  for (let i = 0; i < availableModels.length; i++) {
+    const model = availableModels[i];
+    const thinkingLevel = model === 'gemini-3.5-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
     try {
-      response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          abortSignal: AbortSignal.timeout(12000),
-          thinkingConfig: { thinkingLevel },
-          systemInstruction:
-            'You are an objective editorial technology journalist. Never fabricate metrics, features, or quotes. Output valid JSON matching the requested schema.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              slug: { type: Type.STRING },
-              metaDescription: { type: Type.STRING },
-              summary: { type: Type.STRING },
-              tags: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+      response = await scheduleGeminiTextCall(() =>
+        ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            abortSignal: AbortSignal.timeout(18000),
+            thinkingConfig: { thinkingLevel },
+            systemInstruction:
+              'You are an objective editorial technology journalist. Never fabricate metrics, features, or quotes. Output valid JSON matching the requested schema.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                slug: { type: Type.STRING },
+                metaDescription: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                tags: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                contentHtml: { type: Type.STRING },
               },
-              contentHtml: { type: Type.STRING },
+              required: ['title', 'slug', 'metaDescription', 'summary', 'tags', 'contentHtml'],
             },
-            required: ['title', 'slug', 'metaDescription', 'summary', 'tags', 'contentHtml'],
           },
-        },
-      });
+        })
+      );
       break;
     } catch (err) {
       lastErr = err;
       if (!isTransientAiError(err)) {
         throw err;
       }
-      if (i < models.length - 1) {
-        await new Promise((r) => setTimeout(r, 500));
+      const rawLower = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      if (rawLower.includes('limit: 0') || rawLower.includes('403') || rawLower.includes('permission')) {
+        modelCooldownUntil[model] = Date.now() + 60 * 60 * 1000;
+      } else if (
+        rawLower.includes('429') ||
+        rawLower.includes('quota') ||
+        rawLower.includes('resource_exhausted')
+      ) {
+        modelCooldownUntil[model] = Date.now() + 60 * 1000;
+      } else if (rawLower.includes('aborted') || rawLower.includes('timeout')) {
+        modelCooldownUntil[model] = Date.now() + 20 * 1000;
+      }
+      if (i < availableModels.length - 1) {
+        const retryWait = extractRetryWaitMs(err) ?? 1200;
+        await new Promise((r) => setTimeout(r, retryWait));
       }
     }
   }
 
   if (!response) {
-    const reason = lastErr instanceof Error ? lastErr.message : String(lastErr || 'Gemini unavailable');
-    const lowerReason = reason.toLowerCase();
-    if (
-      lowerReason.includes('429') ||
-      lowerReason.includes('quota') ||
-      lowerReason.includes('resource_exhausted') ||
-      lowerReason.includes('aborted') ||
-      lowerReason.includes('timeout')
-    ) {
-      textModelCooldownUntil = Date.now() + 10 * 60 * 1000;
-    }
+    const reason = summarizeAiError(lastErr || 'Gemini unavailable');
     return {
       article: buildGroundedFallbackArticle(report),
       usedAiAuthoring: false,
@@ -545,9 +591,27 @@ export async function generateAndSavePostFromReport(report: ChangeReport): Promi
     slug: uniqueSlug,
     themeColor: site?.themeColor,
     sourceImageUrl: report.heroImageUrl,
+    sourceImageUrls: report.candidateHeroImageUrls,
   });
 
-  if (!thumbResult.usedAiImage && thumbResult.fallbackReason) {
+  if (thumbResult.source === 'ai-image') {
+    await addLog({
+      level: 'success',
+      siteId: report.siteId,
+      siteName: report.siteName,
+      action: 'thumbnail_generated',
+      message: `Generated Gemini 16:9 thumbnail for "${article.title}"`,
+    });
+  } else if (thumbResult.source === 'live-og-image') {
+    await addLog({
+      level: 'info',
+      siteId: report.siteId,
+      siteName: report.siteName,
+      action: 'thumbnail_generated',
+      message: `Composited live site preview 16:9 thumbnail for "${article.title}"`,
+      details: thumbResult.fallbackReason,
+    });
+  } else {
     await addLog({
       level: 'info',
       siteId: report.siteId,
@@ -555,14 +619,6 @@ export async function generateAndSavePostFromReport(report: ChangeReport): Promi
       action: 'thumbnail_fallback',
       message: `Generated editorial SVG/PNG thumbnail for "${article.title}"`,
       details: thumbResult.fallbackReason,
-    });
-  } else {
-    await addLog({
-      level: 'success',
-      siteId: report.siteId,
-      siteName: report.siteName,
-      action: 'thumbnail_generated',
-      message: `Generated Gemini 16:9 thumbnail for "${article.title}"`,
     });
   }
 
@@ -643,6 +699,7 @@ export async function regeneratePostContent(postId: number): Promise<PostRecord>
     slug: existing.slug,
     themeColor: site?.themeColor,
     sourceImageUrl: report.heroImageUrl,
+    sourceImageUrls: report.candidateHeroImageUrls,
   });
 
   const updated = await updatePost(postId, {
@@ -683,6 +740,7 @@ export async function regeneratePostThumbnailOnly(postId: number): Promise<PostR
     slug: existing.slug,
     themeColor: site?.themeColor,
     sourceImageUrl: existing.changeReport?.heroImageUrl,
+    sourceImageUrls: existing.changeReport?.candidateHeroImageUrls,
   });
 
   const updated = await updatePost(postId, {

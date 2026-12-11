@@ -28,7 +28,12 @@ export default defineConfig(() => {
           if (base !== '/') {
             const cleanBase = base === './' ? './' : base;
             next = next
-              .replace('href="/rss.xml"', `href="${cleanBase}rss.xml"`)
+              .replaceAll('href="/rss.xml"', `href="${cleanBase}rss.xml"`)
+              .replaceAll('href="/favicon.ico"', `href="${cleanBase}favicon.ico"`)
+              .replaceAll('href="/favicon.svg"', `href="${cleanBase}favicon.svg"`)
+              .replaceAll('href="/favicon-32x32.png"', `href="${cleanBase}favicon-32x32.png"`)
+              .replaceAll('href="/apple-touch-icon.png"', `href="${cleanBase}apple-touch-icon.png"`)
+              .replaceAll('href="/site.webmanifest"', `href="${cleanBase}site.webmanifest"`)
               .replaceAll('content="/og-cover.png"', `content="${cleanBase}og-cover.png"`);
           }
           return next;

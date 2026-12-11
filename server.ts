@@ -144,11 +144,13 @@ async function injectRouteSeoAndPreRender(
   templateHtml: string,
   reqPath: string,
   baseUrl: string
-): Promise<{ html: string; status: number }> {
-  const cleanPath = reqPath.split('?')[0].replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+): Promise<{ html: string; status: number; canonicalUrl: string | null; robotsTag: string | null }> {
+  const parsedUrl = new URL(reqPath, 'http://localhost');
+  const cleanPath = parsedUrl.pathname.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+  const searchQuery = (parsedUrl.searchParams.get('q') || '').trim();
   const ext = path.posix.extname(cleanPath);
   if (ext && ext !== '.html') {
-    return { html: templateHtml, status: 404 };
+    return { html: templateHtml, status: 404, canonicalUrl: null, robotsTag: 'noindex, nofollow' };
   }
 
   const [categories, sites, recentPosts, rawAds] = await Promise.all([
@@ -172,17 +174,20 @@ async function injectRouteSeoAndPreRender(
     lastUpdatedIso,
   };
 
+  const cleanBase = baseUrl.replace(/\/+$/, '');
   const postMatch = cleanPath.match(/^\/post\/([a-z0-9-]+)$/i);
   if (postMatch) {
     const safeSlug = postMatch[1].toLowerCase();
     const post = await getPostBySlug(safeSlug, false);
     if (!post) {
-      return { html: templateHtml, status: 404 };
+      return { html: templateHtml, status: 404, canonicalUrl: null, robotsTag: 'noindex, nofollow' };
     }
     const related = await getRelatedPosts(post.id, post.category, 3);
     return {
       html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'post', post, related }),
       status: 200,
+      canonicalUrl: `${cleanBase}/post/${post.slug}`,
+      robotsTag: null,
     };
   }
 
@@ -199,16 +204,20 @@ async function injectRouteSeoAndPreRender(
       (c) => c.category.toLowerCase() === lower || categoryToSlug(c.category) === lower
     );
     if (!matched) {
-      return { html: templateHtml, status: 404 };
+      return { html: templateHtml, status: 404, canonicalUrl: null, robotsTag: 'noindex, nofollow' };
     }
+    const catSlug = categoryToSlug(matched.category);
     const catFeed = await listPublishedPosts({ category: matched.category, page: 1, limit: 24 });
     return {
       html: renderSeoHtmlDocument(templateHtml, ctx, {
         kind: 'category',
         category: matched.category,
         posts: catFeed.posts,
+        searchQuery,
       }),
       status: 200,
+      canonicalUrl: `${cleanBase}/category/${catSlug}`,
+      robotsTag: searchQuery ? 'noindex, follow' : null,
     };
   }
 
@@ -216,34 +225,64 @@ async function injectRouteSeoAndPreRender(
     return {
       html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'about', posts: recentPosts }),
       status: 200,
+      canonicalUrl: `${cleanBase}/about`,
+      robotsTag: null,
     };
   }
   if (cleanPath === '/guides') {
-    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'guides' }), status: 200 };
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'guides' }),
+      status: 200,
+      canonicalUrl: `${cleanBase}/guides`,
+      robotsTag: null,
+    };
   }
   if (cleanPath === '/disclosure') {
-    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'disclosure' }), status: 200 };
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'disclosure' }),
+      status: 200,
+      canonicalUrl: `${cleanBase}/disclosure`,
+      robotsTag: null,
+    };
   }
   if (cleanPath === '/privacy') {
-    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'privacy' }), status: 200 };
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'privacy' }),
+      status: 200,
+      canonicalUrl: `${cleanBase}/privacy`,
+      robotsTag: null,
+    };
   }
   if (cleanPath === '/terms') {
-    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'terms' }), status: 200 };
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'terms' }),
+      status: 200,
+      canonicalUrl: `${cleanBase}/terms`,
+      robotsTag: null,
+    };
   }
   if (cleanPath === '/contact') {
-    return { html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'contact' }), status: 200 };
+    return {
+      html: renderSeoHtmlDocument(templateHtml, ctx, { kind: 'contact' }),
+      status: 200,
+      canonicalUrl: `${cleanBase}/contact`,
+      robotsTag: null,
+    };
   }
   if (cleanPath === '/') {
     return {
       html: renderSeoHtmlDocument(templateHtml, ctx, {
         kind: 'home',
         posts: recentPosts.slice(0, 9),
+        searchQuery,
       }),
       status: 200,
+      canonicalUrl: `${cleanBase}/`,
+      robotsTag: searchQuery ? 'noindex, follow' : null,
     };
   }
 
-  return { html: templateHtml, status: 404 };
+  return { html: templateHtml, status: 404, canonicalUrl: null, robotsTag: 'noindex, nofollow' };
 }
 
 async function backfillMissingThumbnails(): Promise<void> {
@@ -534,12 +573,12 @@ ${itemsXml}
         ),
         ...posts.map(
           (p) =>
-            `  <url>\n    <loc>${escapeXml(`${baseUrl}/post/${p.slug}`)}</loc>\n    <lastmod>${new Date(p.updatedAt).toISOString()}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`
+            `  <url>\n    <loc>${escapeXml(`${baseUrl}/post/${p.slug}`)}</loc>\n    <lastmod>${new Date(p.updatedAt).toISOString()}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n    <image:image>\n      <image:loc>${escapeXml(`${baseUrl}/thumbnails/${p.slug}.png`)}</image:loc>\n      <image:title>${escapeXml(p.title)}</image:title>\n    </image:image>\n  </url>`
         ),
       ].join('\n');
 
       const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
 ${urlsXml}
 </urlset>`;
 
@@ -1418,6 +1457,12 @@ ${urlsXml}
           );
           template = rendered.html;
           responseStatus = rendered.status;
+          if (rendered.canonicalUrl) {
+            res.setHeader('Link', `<${rendered.canonicalUrl}>; rel="canonical"`);
+          }
+          if (rendered.robotsTag) {
+            res.setHeader('X-Robots-Tag', rendered.robotsTag);
+          }
         }
 
         res.status(responseStatus).set({ 'Content-Type': 'text/html' }).end(template);
@@ -1457,6 +1502,12 @@ ${urlsXml}
           );
           html = rendered.html;
           responseStatus = rendered.status;
+          if (rendered.canonicalUrl) {
+            res.setHeader('Link', `<${rendered.canonicalUrl}>; rel="canonical"`);
+          }
+          if (rendered.robotsTag) {
+            res.setHeader('X-Robots-Tag', rendered.robotsTag);
+          }
         }
 
         res

@@ -312,11 +312,22 @@ async function main(): Promise<void> {
       }
     }
 
-    // Ensure OG cover image exists in targetDir
-    const publicOgCover = path.resolve(process.cwd(), 'public', 'og-cover.png');
-    const targetOgCover = path.join(targetDir, 'og-cover.png');
-    if (fs.existsSync(publicOgCover) && !fs.existsSync(targetOgCover)) {
-      fs.copyFileSync(publicOgCover, targetOgCover);
+    // Ensure OG cover & brand icon assets exist in targetDir
+    for (const staticPublicFile of [
+      'og-cover.png',
+      'favicon.ico',
+      'favicon.svg',
+      'favicon-32x32.png',
+      'apple-touch-icon.png',
+      'icon-192.png',
+      'icon-512.png',
+      'site.webmanifest',
+    ]) {
+      const srcPublic = path.resolve(process.cwd(), 'public', staticPublicFile);
+      const destPublic = path.join(targetDir, staticPublicFile);
+      if (fs.existsSync(srcPublic) && !fs.existsSync(destPublic)) {
+        fs.copyFileSync(srcPublic, destPublic);
+      }
     }
 
     if (syncPublic) {
@@ -492,12 +503,12 @@ ${rssItemsXml}
       ),
       ...exportedPosts.map(
         (p) =>
-          `  <url>\n    <loc>${escapeXml(`${baseUrl}/post/${p.slug}`)}</loc>\n    <lastmod>${new Date(p.updatedAt).toISOString()}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`
+          `  <url>\n    <loc>${escapeXml(`${baseUrl}/post/${p.slug}`)}</loc>\n    <lastmod>${new Date(p.updatedAt).toISOString()}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n    <image:image>\n      <image:loc>${escapeXml(`${baseUrl}/thumbnails/${p.slug}.png`)}</image:loc>\n      <image:title>${escapeXml(p.title)}</image:title>\n    </image:image>\n  </url>`
       ),
     ].join('\n');
 
     const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
 ${sitemapUrls}
 </urlset>`;
     fs.writeFileSync(path.join(targetDir, 'sitemap.xml'), sitemapXml, 'utf8');

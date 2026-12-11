@@ -10,6 +10,7 @@ import {
   updateSearchInUrl,
   withBase,
 } from '../lib/paths';
+import { fitClientDescription, fitClientTitle, updateClientSeo } from '../lib/seo';
 import type { CategoryCount, PublicAd, PublicPostSummary } from '../types';
 import { SponsoredAdUnit } from './SponsoredAdUnit';
 import { ThumbnailImage } from './ThumbnailImage';
@@ -118,15 +119,43 @@ export function HomePage({
       : resolveCategoryFromParam(selectedCategory, categories);
 
   useEffect(() => {
-    if (activeSearch) {
-      document.title = `Search: ${activeSearch} – M R S Auto Blog`;
-    } else if (activeCategoryName !== 'all') {
-      document.title = `${activeCategoryName} – M R S Auto Blog`;
-    } else {
-      document.title = 'M R S Auto Blog – Website Updates & Tech Dispatches';
-    }
     loadData();
-  }, [loadData, activeSearch, activeCategoryName]);
+  }, [loadData]);
+
+  useEffect(() => {
+    const baseCanonical =
+      activeCategoryName !== 'all' ? `/category/${categoryToSlug(activeCategoryName)}` : '/';
+
+    if (activeSearch) {
+      updateClientSeo({
+        title: fitClientTitle(`Search: ${activeSearch}`),
+        description: fitClientDescription(
+          `Search results for ${activeSearch} across verified dispatches on M R S Auto Blog.`
+        ),
+        canonicalPath: baseCanonical,
+        robots: 'noindex, follow',
+      });
+    } else if (activeCategoryName !== 'all') {
+      const title = fitClientTitle(activeCategoryName);
+      const desc = fitClientDescription(
+        `Browse ${totalPosts || ''} verified dispatches in ${activeCategoryName} on M R S Auto Blog covering live updates, apps, and technical releases.`
+      );
+      updateClientSeo({
+        title,
+        description: desc,
+        canonicalPath: baseCanonical,
+      });
+    } else {
+      const desc = fitClientDescription(
+        `Automated editorial blog covering ${totalPosts || ''} verified website launches, AI tools, software apps, streaming channels, platforms, and guides.`
+      );
+      updateClientSeo({
+        title: 'M R S Auto Blog – Website Updates & Tech Dispatches',
+        description: desc,
+        canonicalPath: '/',
+      });
+    }
+  }, [activeSearch, activeCategoryName, totalPosts]);
 
   const loadAds = useCallback(async () => {
     try {
@@ -491,6 +520,20 @@ export function HomePage({
               </p>
             </div>
           </div>
+        </section>
+      ) : !activeSearch && activeCategoryName === 'all' && page > 1 ? (
+        <section className="border-b border-zinc-200 dark:border-zinc-800 pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              Editorial Archive
+            </p>
+            <h1 className="font-display text-3xl font-semibold text-zinc-900 dark:text-zinc-50 mt-1">
+              Dispatches Archive – Page {page}
+            </h1>
+          </div>
+          <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+            {totalPosts} {totalPosts === 1 ? 'article' : 'articles'}
+          </span>
         </section>
       ) : null}
 

@@ -712,6 +712,22 @@ export async function deleteSite(id: number): Promise<boolean> {
   return res.changes > 0;
 }
 
+export async function deleteDeadHubSiteIfUnused(id: number): Promise<boolean> {
+  const postsCount = await countPostsForSite(id);
+  if (postsCount > 0) return false;
+  if (pgPool) {
+    const res = await pgPool.query(
+      "DELETE FROM sites WHERE id = $1 AND source = 'hub' AND last_status = 'error'",
+      [id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+  const res = sqliteDb!
+    .prepare("DELETE FROM sites WHERE id = ? AND source = 'hub' AND last_status = 'error'")
+    .run(id);
+  return res.changes > 0;
+}
+
 // ---------------- Snapshots ----------------
 
 export async function getLatestSnapshot(siteId: number): Promise<SnapshotRecord | null> {

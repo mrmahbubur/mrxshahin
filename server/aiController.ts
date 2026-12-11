@@ -48,7 +48,8 @@ const VALID_ACTIONS = new Set<AiDirectiveAction>([
 ]);
 
 let maintenanceInProgress = false;
-let supervisorAiCooldownUntil = 0;
+const supervisorModelCooldownUntil: Record<string, number> = {};
+const SUPERVISOR_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
 
 function getAiClient(): GoogleGenAI | null {
   const apiKey = getGeminiApiKey();
@@ -191,7 +192,8 @@ async function evaluateSystemWithAi(telemetry: {
       : `Autonomous maintenance active: recovering ${telemetry.errorSites + telemetry.pendingSites + telemetry.uncoveredActiveSites} site(s) and repairing ${telemetry.missingThumbnailCount + telemetry.missingDiskCacheCount} asset(s).`;
 
   const ai = getAiClient();
-  if (!ai || Date.now() < supervisorAiCooldownUntil) {
+  const availableModels = SUPERVISOR_MODELS.filter((m) => Date.now() >= (supervisorModelCooldownUntil[m] ?? 0));
+  if (!ai || availableModels.length === 0) {
     return {
       systemHealth: deterministicHealth,
       recommendedIntervalMinutes: deterministicInterval,
@@ -201,14 +203,17 @@ async function evaluateSystemWithAi(telemetry: {
       reasoningModel: 'gemini-4-hydrogen',
       fallbackReason: !ai
         ? 'GEMINI_API_KEY not configured'
-        : 'AI supervisor in automatic quota cooldown; real-time deterministic controller active',
+        : 'AI supervisor in temporary cooldown; real-time deterministic controller active',
     };
   }
 
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `You are the autonomous Backend AI Operations Director for M R S Auto Blog.
+  let lastErr: unknown = null;
+  for (const model of availableModels) {
+    const thinkingLevel = model === 'gemini-3.5-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: `You are the autonomous Backend AI Operations Director for M R S Auto Blog.
 Analyze this real-time system telemetry and decide which safe maintenance actions to run right now and what monitoring cadence (1 to 15 minutes) to schedule next.
 
 TELEMETRY:
@@ -224,97 +229,101 @@ RULES:
 - Choose "prune_logs" to keep log storage healthy.
 - Keep recommendedIntervalMinutes at 1 when recovering, bootstrapping, or actively watching updates; 2-5 when stable.
 - Keep headlineDirective under 140 characters, factual and grounded strictly in the telemetry.`,
-      config: {
-        abortSignal: AbortSignal.timeout(8000),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction:
-          'You are a reliable autonomous backend operations controller. Output strictly valid JSON matching the schema.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            systemHealth: {
-              type: Type.STRING,
-              description: 'One of: healthy, degraded, recovering',
+        config: {
+          abortSignal: AbortSignal.timeout(10000),
+          thinkingConfig: { thinkingLevel },
+          systemInstruction:
+            'You are a reliable autonomous backend operations controller. Output strictly valid JSON matching the schema.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              systemHealth: {
+                type: Type.STRING,
+                description: 'One of: healthy, degraded, recovering',
+              },
+              recommendedIntervalMinutes: {
+                type: Type.INTEGER,
+                description: 'Integer between 1 and 15',
+              },
+              headlineDirective: {
+                type: Type.STRING,
+                description: 'Concise operational summary grounded in telemetry',
+              },
+              actions: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
             },
-            recommendedIntervalMinutes: {
-              type: Type.INTEGER,
-              description: 'Integer between 1 and 15',
-            },
-            headlineDirective: {
-              type: Type.STRING,
-              description: 'Concise operational summary grounded in telemetry',
-            },
-            actions: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
+            required: ['systemHealth', 'recommendedIntervalMinutes', 'headlineDirective', 'actions'],
           },
-          required: ['systemHealth', 'recommendedIntervalMinutes', 'headlineDirective', 'actions'],
         },
-      },
-    });
+      });
 
-    const rawText = response.text?.trim() || '';
-    const parsed = JSON.parse(rawText) as {
-      systemHealth?: string;
-      recommendedIntervalMinutes?: number;
-      headlineDirective?: string;
-      actions?: string[];
-    };
+      const rawText = response.text?.trim() || '';
+      const parsed = JSON.parse(rawText) as {
+        systemHealth?: string;
+        recommendedIntervalMinutes?: number;
+        headlineDirective?: string;
+        actions?: string[];
+      };
 
-    const health: AiSystemHealth =
-      parsed.systemHealth === 'degraded' || parsed.systemHealth === 'recovering' || parsed.systemHealth === 'healthy'
-        ? parsed.systemHealth
-        : deterministicHealth;
+      const health: AiSystemHealth =
+        parsed.systemHealth === 'degraded' || parsed.systemHealth === 'recovering' || parsed.systemHealth === 'healthy'
+          ? parsed.systemHealth
+          : deterministicHealth;
 
-    const interval = Number.isFinite(parsed.recommendedIntervalMinutes)
-      ? Math.min(15, Math.max(1, Math.round(Number(parsed.recommendedIntervalMinutes))))
-      : deterministicInterval;
+      const interval = Number.isFinite(parsed.recommendedIntervalMinutes)
+        ? Math.min(15, Math.max(1, Math.round(Number(parsed.recommendedIntervalMinutes))))
+        : deterministicInterval;
 
-    const mergedActions = new Set<AiDirectiveAction>(deterministicActions);
-    if (Array.isArray(parsed.actions)) {
-      for (const act of parsed.actions) {
-        if (VALID_ACTIONS.has(act as AiDirectiveAction)) {
-          mergedActions.add(act as AiDirectiveAction);
+      const mergedActions = new Set<AiDirectiveAction>(deterministicActions);
+      if (Array.isArray(parsed.actions)) {
+        for (const act of parsed.actions) {
+          if (VALID_ACTIONS.has(act as AiDirectiveAction)) {
+            mergedActions.add(act as AiDirectiveAction);
+          }
         }
       }
-    }
 
-    return {
-      systemHealth: health,
-      recommendedIntervalMinutes: interval,
-      headlineDirective:
-        typeof parsed.headlineDirective === 'string' && parsed.headlineDirective.trim()
-          ? parsed.headlineDirective.trim().slice(0, 160)
-          : deterministicDirective,
-      actions: Array.from(mergedActions),
-      usedAiReasoning: true,
-      reasoningModel: 'gemini-4-hydrogen',
-      fallbackReason: null,
-    };
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    const lower = errMsg.toLowerCase();
-    if (
-      lower.includes('429') ||
-      lower.includes('quota') ||
-      lower.includes('resource_exhausted') ||
-      lower.includes('aborted') ||
-      lower.includes('timeout')
-    ) {
-      supervisorAiCooldownUntil = Date.now() + 10 * 60 * 1000;
+      return {
+        systemHealth: health,
+        recommendedIntervalMinutes: interval,
+        headlineDirective:
+          typeof parsed.headlineDirective === 'string' && parsed.headlineDirective.trim()
+            ? parsed.headlineDirective.trim().slice(0, 160)
+            : deterministicDirective,
+        actions: Array.from(mergedActions),
+        usedAiReasoning: true,
+        reasoningModel: model,
+        fallbackReason: null,
+      };
+    } catch (err) {
+      lastErr = err;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const lower = errMsg.toLowerCase();
+      if (lower.includes('limit: 0') || lower.includes('403') || lower.includes('permission')) {
+        supervisorModelCooldownUntil[model] = Date.now() + 60 * 60 * 1000;
+      } else if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted')) {
+        supervisorModelCooldownUntil[model] = Date.now() + 60 * 1000;
+      } else if (lower.includes('aborted') || lower.includes('timeout')) {
+        supervisorModelCooldownUntil[model] = Date.now() + 20 * 1000;
+      }
     }
-    return {
-      systemHealth: deterministicHealth,
-      recommendedIntervalMinutes: deterministicInterval,
-      headlineDirective: deterministicDirective,
-      actions: Array.from(deterministicActions),
-      usedAiReasoning: false,
-      reasoningModel: 'gemini-4-hydrogen',
-      fallbackReason: errMsg,
-    };
   }
+
+  const errMsg = (lastErr instanceof Error ? lastErr.message : String(lastErr || 'AI supervisor unavailable'))
+    .split('\n')[0]
+    .slice(0, 180);
+  return {
+    systemHealth: deterministicHealth,
+    recommendedIntervalMinutes: deterministicInterval,
+    headlineDirective: deterministicDirective,
+    actions: Array.from(deterministicActions),
+    usedAiReasoning: false,
+    reasoningModel: 'gemini-4-hydrogen',
+    fallbackReason: errMsg,
+  };
 }
 
 export async function runAiMaintenanceAndControl(
@@ -407,11 +416,18 @@ export async function runAiMaintenanceAndControl(
       }
 
       if (evaluation.actions.includes('retry_error_sites')) {
+        const fortyFiveSecAgo = Date.now() - 45 * 1000;
         const targetSites = Array.from(
           new Map(
             [...errorSitesList, ...pendingSitesList, ...uncoveredActiveSites].map((s) => [s.id, s])
           ).values()
-        ).slice(0, 15);
+        )
+          .filter((s) => {
+            if (trigger === 'manual') return true;
+            if (!s.lastCheckedAt) return true;
+            return new Date(s.lastCheckedAt).getTime() < fortyFiveSecAgo;
+          })
+          .slice(0, 15);
 
         let recovered = 0;
         let published = 0;

@@ -3,11 +3,13 @@ import * as cheerio from 'cheerio';
 import {
   addLog,
   countPostsForSite,
+  deleteDeadHubSiteIfUnused,
   getLatestSnapshot,
   getSetting,
   getSiteById,
   hasPostWithChangeHash,
   listActiveSites,
+  listSites,
   saveSnapshot,
   setSetting,
   updateSiteDiscoveredMetadata,
@@ -16,7 +18,7 @@ import {
 } from './db.ts';
 import { getGithubToken } from './env.ts';
 import { generateAndSavePostFromReport } from './generator.ts';
-import { normalizeExternalUrl, safeFetchText } from './security.ts';
+import { normalizeExternalUrl, safeFetchText, validateExternalUrl } from './security.ts';
 import {
   countWords,
   extractPlainText,
@@ -360,7 +362,17 @@ function extractPageSignals(html: string, baseUrl: string): {
     }
   });
 
-  // Images (prioritize og:image / twitter:image for rich hero artwork)
+  // Images (prioritize og:image / twitter:image and valid hero artwork, excluding tiny UI icons/trackers)
+  const isLikelyHeroImageUrl = (rawImgUrl: string): boolean => {
+    const lower = rawImgUrl.toLowerCase();
+    if (lower.startsWith('data:')) return false;
+    if (/\.(?:svg|ico)(?:[?#]|$)/i.test(lower)) return false;
+    if (/\/(?:favicon|apple-touch-icon|pwa-|icon-\d|mshots|pixel|spacer|badge|emoji)/i.test(lower)) {
+      return false;
+    }
+    return true;
+  };
+
   const images: ImageItem[] = [];
   const seenImgs = new Set<string>();
   const metaHero =
@@ -370,20 +382,26 @@ function extractPageSignals(html: string, baseUrl: string): {
   if (metaHero && !metaHero.startsWith('data:')) {
     try {
       const abs = normalizeUrl(new URL(metaHero, baseUrl).toString());
-      seenImgs.add(abs);
-      images.push({ src: abs, alt: title || 'Site preview' });
+      if (isLikelyHeroImageUrl(abs)) {
+        seenImgs.add(abs);
+        images.push({ src: abs, alt: title || 'Site preview' });
+      }
     } catch {
       // ignore invalid/blocked meta image
     }
   }
 
   $('img').each((_, el) => {
-    const src = $(el).attr('src');
+    const src = $(el).attr('src') || $(el).attr('data-src');
     const alt = normalizeSpaces($(el).attr('alt') || '');
+    const widthAttr = Number($(el).attr('width') || 0);
+    const heightAttr = Number($(el).attr('height') || 0);
+    if (widthAttr > 0 && widthAttr < 160) return;
+    if (heightAttr > 0 && heightAttr < 120) return;
     if (src && !src.startsWith('data:')) {
       try {
         const abs = normalizeUrl(new URL(src, baseUrl).toString());
-        if (!seenImgs.has(abs)) {
+        if (!seenImgs.has(abs) && isLikelyHeroImageUrl(abs)) {
           seenImgs.add(abs);
           images.push({ src: abs, alt });
         }
@@ -752,36 +770,75 @@ async function fetchGithubActivity(githubRepoRaw: string): Promise<GithubActivit
   }
 
   try {
-    const releasesRes = await safeFetchText(`https://api.github.com/repos/${repoSlug}/releases?per_page=5`, {
-      timeoutMs: 8000,
-      retries: 1,
-      headers,
-      cacheBust: true,
-    });
+    const [releasesSettled, commitsSettled] = await Promise.allSettled([
+      safeFetchText(`https://api.github.com/repos/${repoSlug}/releases?per_page=5`, {
+        timeoutMs: 8000,
+        retries: 1,
+        headers,
+        cacheBust: false,
+      }),
+      safeFetchText(`https://api.github.com/repos/${repoSlug}/commits?per_page=8`, {
+        timeoutMs: 8000,
+        retries: 1,
+        headers,
+        cacheBust: false,
+      }),
+    ]);
 
     const releases: GithubReleaseEntry[] = [];
-    const data = JSON.parse(releasesRes.text) as Array<{
-      tag_name?: string;
-      name?: string;
-      body?: string;
-      published_at?: string;
-      html_url?: string;
-    }>;
-    if (Array.isArray(data)) {
-      for (const r of data) {
-        if (r.tag_name) {
-          releases.push({
-            tagName: r.tag_name,
-            name: r.name || r.tag_name,
-            body: (r.body || '').slice(0, 600),
-            publishedAt: r.published_at || '',
-            url: r.html_url || '',
-          });
+    if (releasesSettled.status === 'fulfilled') {
+      const data = JSON.parse(releasesSettled.value.text) as Array<{
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        published_at?: string;
+        html_url?: string;
+      }>;
+      if (Array.isArray(data)) {
+        for (const r of data) {
+          if (r.tag_name) {
+            releases.push({
+              tagName: r.tag_name,
+              name: r.name || r.tag_name,
+              body: (r.body || '').slice(0, 600),
+              publishedAt: r.published_at || '',
+              url: r.html_url || '',
+            });
+          }
         }
       }
     }
 
-    return { commits: [], releases };
+    const commits: GithubCommitEntry[] = [];
+    if (commitsSettled.status === 'fulfilled') {
+      const data = JSON.parse(commitsSettled.value.text) as Array<{
+        sha?: string;
+        html_url?: string;
+        commit?: {
+          message?: string;
+          author?: { name?: string; date?: string };
+        };
+      }>;
+      if (Array.isArray(data)) {
+        for (const c of data) {
+          if (c.sha && c.commit?.message) {
+            commits.push({
+              sha: c.sha.slice(0, 7),
+              message: normalizeSpaces(c.commit.message.split('\n')[0] || '').slice(0, 200),
+              author: c.commit.author?.name || 'Author',
+              date: c.commit.author?.date || '',
+              url: c.html_url || '',
+            });
+          }
+        }
+      }
+    }
+
+    if (releasesSettled.status === 'rejected' && commitsSettled.status === 'rejected') {
+      return null;
+    }
+
+    return { commits, releases };
   } catch {
     return null;
   }
@@ -855,7 +912,7 @@ function buildChangeReport(
       newNavItems: current.navItems,
       newLinks: current.links.slice(0, 20),
       newRssItems: current.rssItems.slice(0, 10),
-      newGithubCommits: [],
+      newGithubCommits: current.githubData?.commits ?? [],
       newGithubReleases: current.githubData?.releases ?? [],
       beforeSummary: '',
       afterSummary: current.metaDescription || current.title,
@@ -865,12 +922,17 @@ function buildChangeReport(
       currentHeadings: current.headings,
       currentMainTextExcerpt: current.mainText.slice(0, 6000),
       heroImageUrl: current.images[0]?.src ?? null,
+      candidateHeroImageUrls: current.images.map((img) => img.src).slice(0, 4),
     };
   }
 
   const prevSitemaps = new Set(previous.sitemapUrls);
+  const currSitemaps = new Set(current.sitemapUrls);
   const newPages = current.sitemapUrls.filter((u) => !prevSitemaps.has(u) && !isSystemicPagePath(u));
-  const removedPages: string[] = [];
+  const removedPages =
+    previous.sitemapUrls.length > 0 && current.sitemapUrls.length > 0
+      ? previous.sitemapUrls.filter((u) => !currSitemaps.has(u) && !isSystemicPagePath(u)).slice(0, 20)
+      : [];
 
   const prevHeadings = new Set(previous.headings.map((h) => h.text));
   const currHeadings = new Set(current.headings.map((h) => h.text));
@@ -889,7 +951,10 @@ function buildChangeReport(
   const newRssItems = current.rssItems.filter((r) => !prevRssKeys.has(`${r.title}|${r.link}`));
 
   const hadGithubHistory = Boolean(previous.githubData);
-  const newGithubCommits: GithubCommitEntry[] = [];
+  const prevCommitShas = new Set(previous.githubData?.commits.map((c) => c.sha) ?? []);
+  const newGithubCommits = hadGithubHistory
+    ? (current.githubData?.commits ?? []).filter((c) => !prevCommitShas.has(c.sha))
+    : [];
 
   const prevReleaseTags = new Set(previous.githubData?.releases.map((r) => r.tagName) ?? []);
   const newGithubReleases = hadGithubHistory
@@ -987,7 +1052,43 @@ function buildChangeReport(
     currentHeadings: current.headings,
     currentMainTextExcerpt: current.mainText.slice(0, 6000),
     heroImageUrl: current.images[0]?.src ?? null,
+    candidateHeroImageUrls: current.images.map((img) => img.src).slice(0, 4),
   };
+}
+
+async function verifyCandidateUrlReachable(candidateUrl: string): Promise<boolean> {
+  try {
+    const valid = validateExternalUrl(candidateUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    try {
+      const headRes = await fetch(valid.toString(), {
+        method: 'HEAD',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; MRSAutoBlogBot/1.0; +https://mrxshahin.ai.studio)',
+        },
+      });
+      if (headRes.url) validateExternalUrl(headRes.url);
+      if (headRes.status >= 200 && headRes.status < 400) return true;
+      if (headRes.status !== 405 && headRes.status !== 403 && headRes.status !== 501) {
+        return false;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const getRes = await safeFetchText(valid.toString(), {
+      timeoutMs: 6000,
+      maxBytes: 64 * 1024,
+      retries: 0,
+      cacheBust: false,
+    });
+    return getRes.status >= 200 && getRes.status < 400;
+  } catch {
+    return false;
+  }
 }
 
 export async function syncHubSitesOnly(): Promise<{ discovered: number; added: number; hubUrl: string }> {
@@ -1102,17 +1203,74 @@ export async function syncHubSitesOnly(): Promise<{ discovered: number; added: n
       }
     }
 
+    const verifiedBundleCandidates: Array<{ name: string; url: string; githubRepo: string | null }> = [];
+    const structuralCandidates: Array<{ name: string; url: string; githubRepo: string | null }> = [];
+    const structuralCandidateSet = new Set<string>();
+
+    // Track structural links discovered from live DOM, RSS, or JSON-LD
+    $('a[href]').each((_, el) => {
+      const href = $(el).attr('href');
+      if (!href) return;
+      try {
+        structuralCandidateSet.add(normalizeUrl(new URL(href, resolvedHubUrl).toString()));
+      } catch {
+        // ignore
+      }
+    });
+    for (const sameAsUrl of hubJsonLd.sameAsUrls) {
+      try {
+        structuralCandidateSet.add(normalizeUrl(sameAsUrl));
+      } catch {
+        // ignore
+      }
+    }
+
+    const bundleRegexOnly: Array<{ name: string; url: string; githubRepo: string | null }> = [];
+    for (const item of candidates) {
+      if (structuralCandidateSet.has(item.url)) {
+        structuralCandidates.push(item);
+      } else {
+        bundleRegexOnly.push(item);
+      }
+    }
+
+    if (bundleRegexOnly.length > 0) {
+      const probeResults = await Promise.all(
+        bundleRegexOnly.map(async (item) => ({
+          item,
+          ok: await verifyCandidateUrlReachable(item.url),
+        }))
+      );
+      for (const probe of probeResults) {
+        if (probe.ok) {
+          verifiedBundleCandidates.push(probe.item);
+        }
+      }
+    }
+
+    const finalCandidates = [...structuralCandidates, ...verifiedBundleCandidates];
+
     // Ensure hub itself is included if no external sites were found
-    if (candidates.length === 0) {
-      candidates.push({
+    if (finalCandidates.length === 0) {
+      finalCandidates.push({
         name: 'M R X Shahin Studio',
         url: resolvedHubUrl,
         githubRepo: null,
       });
     }
 
+    const validCandidateUrls = new Set(finalCandidates.map((c) => c.url));
+    const existingSites = await listSites();
+    let pruned = 0;
+    for (const existing of existingSites) {
+      if (existing.source === 'hub' && existing.lastStatus === 'error' && !validCandidateUrls.has(existing.url)) {
+        const deleted = await deleteDeadHubSiteIfUnused(existing.id);
+        if (deleted) pruned++;
+      }
+    }
+
     let added = 0;
-    for (const item of candidates) {
+    for (const item of finalCandidates) {
       const result = await upsertHubSite(item);
       if (result.created) added++;
     }
@@ -1120,10 +1278,10 @@ export async function syncHubSitesOnly(): Promise<{ discovered: number; added: n
     await addLog({
       level: 'info',
       action: 'hub_sync',
-      message: `Synced ${candidates.length} site(s) from ${hubUrl} (${added} newly added)`,
+      message: `Synced ${finalCandidates.length} verified site(s) from ${hubUrl} (${added} newly added${pruned > 0 ? `, ${pruned} dead link(s) pruned` : ''})`,
     });
 
-    return { discovered: candidates.length, added, hubUrl };
+    return { discovered: finalCandidates.length, added, hubUrl };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     await addLog({
@@ -1251,6 +1409,56 @@ export async function checkSingleSite(
         .update(`manual:${site.id}:${Date.now()}`)
         .digest('hex');
       report.meaningful = true;
+    }
+
+    if (report.newRssItems.length > 0) {
+      const articleLinks = report.newRssItems
+        .map((r) => r.link)
+        .filter((link) => Boolean(link) && link !== canonicalPageUrl)
+        .slice(0, 2);
+
+      if (articleLinks.length > 0) {
+        const fetchedArticles = await Promise.allSettled(
+          articleLinks.map((articleUrl) =>
+            safeFetchText(articleUrl, { timeoutMs: 7000, retries: 0, maxBytes: 750_000, cacheBust: false })
+          )
+        );
+        const deepTexts: string[] = [];
+        const deepHeroUrls: string[] = [];
+        const existingHeadingSet = new Set(report.currentHeadings.map((h) => h.text.toLowerCase()));
+
+        for (const resItem of fetchedArticles) {
+          if (resItem.status !== 'fulfilled') continue;
+          const articleSignals = extractPageSignals(resItem.value.text, resItem.value.finalUrl || canonicalPageUrl);
+          if (articleSignals.mainText) {
+            deepTexts.push(`${articleSignals.title ? `${articleSignals.title}: ` : ''}${articleSignals.mainText.slice(0, 2200)}`);
+          }
+          for (const h of articleSignals.headings.slice(0, 6)) {
+            if (!existingHeadingSet.has(h.text.toLowerCase())) {
+              existingHeadingSet.add(h.text.toLowerCase());
+              report.currentHeadings.push(h);
+            }
+          }
+          for (const img of articleSignals.images.slice(0, 2)) {
+            if (!deepHeroUrls.includes(img.src)) deepHeroUrls.push(img.src);
+          }
+        }
+
+        if (deepTexts.length > 0) {
+          report.currentMainTextExcerpt = normalizeSpaces(
+            `${deepTexts.join(' — ')} ${report.currentMainTextExcerpt}`
+          ).slice(0, 6000);
+        }
+        if (deepHeroUrls.length > 0) {
+          const mergedHeroes = Array.from(
+            new Set([...deepHeroUrls, ...(report.candidateHeroImageUrls || [])])
+          ).slice(0, 5);
+          report.candidateHeroImageUrls = mergedHeroes;
+          if (!report.heroImageUrl) {
+            report.heroImageUrl = mergedHeroes[0];
+          }
+        }
+      }
     }
 
     await addLog({

@@ -108,6 +108,7 @@ export interface ChangeReport {
   currentHeadings: HeadingItem[];
   currentMainTextExcerpt: string;
   heroImageUrl?: string | null;
+  candidateHeroImageUrls?: string[];
 }
 
 export interface PostRecord {
